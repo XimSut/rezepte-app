@@ -1,8 +1,9 @@
-const CACHE = "rezepte-shell-v1";
+const CACHE = "rezepte-shell-v2";
 const ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
+  "./lib.js",
   "./app.js",
   "./manifest.json",
   "./icons/icon-192.png",

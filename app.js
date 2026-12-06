@@ -1,16 +1,24 @@
 (() => {
   "use strict";
 
-  const STORAGE_KEY = "rezepte-v1";
-  const STORAGE_VERSION = 1;
+  const Lib = window.RezepteLib;
+
+  const STORAGE_KEY = "rezepte-v2";
+  const LEGACY_KEY = "rezepte-v1";
+  const STORAGE_VERSION = 2;
+  const DEFAULT_SERVINGS = 4;
+  const PHOTO_MAX_SIDE = 1280;
+  const PHOTO_QUALITY = 0.8;
 
   const appEl = document.getElementById("app");
   const dialogRoot = document.getElementById("dialog-root");
   const toastEl = document.getElementById("toast");
 
   let toastTimer = 0;
+  let renderToken = 0;
+  let viewServings = { id: null, value: DEFAULT_SERVINGS };
 
-  /* ---------- helpers ---------- */
+  /* ---------- Hilfsfunktionen ---------- */
 
   function escapeHtml(value) {
     return String(value)
@@ -21,15 +29,10 @@
       .replace(/'/g, "&#39;");
   }
 
-  function linesOf(text) {
-    return String(text || "")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-  }
+  const linesOf = Lib.linesOf;
 
   function newId() {
-    if (crypto.randomUUID) return crypto.randomUUID();
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
     return "r-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
   }
 
@@ -44,49 +47,131 @@
     return y + "-" + m + "-" + d;
   }
 
+  function formatNoteDate(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    const date = d.toLocaleDateString("de-CH", { day: "numeric", month: "long", year: "numeric" });
+    const time = d.toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit" });
+    return date + " · " + time;
+  }
+
   function pluralZutaten(count) {
     if (count === 0) return "Keine Zutaten angegeben";
     if (count === 1) return "1 Zutat";
     return count + " Zutaten";
   }
 
-  /* ---------- storage ---------- */
-
-  function emptyStore() {
-    return { version: STORAGE_VERSION, recipes: [] };
+  function personsLabel(n) {
+    return n === 1 ? "1 Person" : n + " Personen";
   }
 
-  function loadStore() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return emptyStore();
-      const data = JSON.parse(raw);
-      if (!data || typeof data !== "object" || !Array.isArray(data.recipes)) {
-        return emptyStore();
+  function cleanServings(value) {
+    const n = Math.round(Number(value));
+    return n >= 1 && n <= 99 ? n : DEFAULT_SERVINGS;
+  }
+
+  /* ---------- Speicher (localStorage) ---------- */
+
+  function cleanNotes(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const n of list) {
+      if (!n || typeof n !== "object") continue;
+      const text = String(n.text || "").trim();
+      if (!text) continue;
+      const date = typeof n.date === "string" && !isNaN(new Date(n.date).getTime()) ? n.date : nowIso();
+      out.push({ id: typeof n.id === "string" && n.id ? n.id : newId(), date, text });
+    }
+    return out;
+  }
+
+  function normalizeRecipe(r) {
+    return {
+      id: typeof r.id === "string" && r.id.trim() ? r.id.trim() : newId(),
+      title: String(r.title || "").trim(),
+      servings: cleanServings(r.servings),
+      ingredients: String(r.ingredients == null ? "" : r.ingredients),
+      instructions: String(r.instructions != null ? r.instructions : r.zubereitung != null ? r.zubereitung : ""),
+      notes: cleanNotes(r.notes),
+      photos: Array.isArray(r.photos) ? r.photos.filter((x) => typeof x === "string" && x) : [],
+      createdAt: typeof r.createdAt === "string" ? r.createdAt : nowIso(),
+      updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : nowIso()
+    };
+  }
+
+  function cleanMap(obj, valueCheck) {
+    const out = {};
+    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+      for (const key of Object.keys(obj)) {
+        if (valueCheck(obj[key])) out[key] = obj[key];
       }
-      return {
-        version: STORAGE_VERSION,
-        recipes: data.recipes.filter((r) => r && typeof r === "object" && String(r.title || "").trim())
-      };
+    }
+    return out;
+  }
+
+  function cleanEinkauf(e) {
+    e = e && typeof e === "object" ? e : {};
+    return {
+      selection: cleanMap(e.selection, (v) => Number(v) >= 1 && Number(v) <= 99),
+      checked: cleanMap(e.checked, (v) => v === true),
+      overrides: cleanMap(e.overrides, (v) => Lib.CATEGORIES.includes(v))
+    };
+  }
+
+  function emptyStore() {
+    return { version: STORAGE_VERSION, recipes: [], einkauf: cleanEinkauf(null) };
+  }
+
+  function normalizeStore(data) {
+    if (!data || typeof data !== "object" || !Array.isArray(data.recipes)) return null;
+    return {
+      version: STORAGE_VERSION,
+      recipes: data.recipes
+        .filter((r) => r && typeof r === "object" && String(r.title || "").trim())
+        .map(normalizeRecipe),
+      einkauf: cleanEinkauf(data.einkauf)
+    };
+  }
+
+  function readKey(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      return normalizeStore(JSON.parse(raw));
     } catch (err) {
-      console.warn("Konnte Rezepte nicht laden:", err);
-      return emptyStore();
+      console.warn("Konnte Daten nicht lesen (" + key + "):", err);
+      return null;
     }
   }
 
+  function loadStore() {
+    const current = readKey(STORAGE_KEY);
+    if (current) return current;
+    // Erste Version der App: Rezepte von "rezepte-v1" übernehmen. Die alten Daten bleiben unverändert liegen.
+    const legacy = readKey(LEGACY_KEY);
+    if (legacy) {
+      saveStore(legacy);
+      return legacy;
+    }
+    return emptyStore();
+  }
+
   function saveStore(store) {
-    const payload = {
-      version: STORAGE_VERSION,
-      recipes: store.recipes
-    };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ version: STORAGE_VERSION, recipes: store.recipes, einkauf: store.einkauf })
+      );
+      return true;
+    } catch (err) {
+      console.warn("Speichern fehlgeschlagen:", err);
+      showToast("Speichern hat nicht geklappt. Ist der Speicher voll?");
+      return false;
+    }
   }
 
   function getRecipes() {
-    return loadStore().recipes.slice().sort((a, b) => {
-      const ta = String(a.title || "").localeCompare(String(b.title || ""), "de-CH");
-      return ta;
-    });
+    return loadStore().recipes.slice().sort((a, b) => a.title.localeCompare(b.title, "de-CH"));
   }
 
   function getRecipe(id) {
@@ -98,20 +183,124 @@
     const index = store.recipes.findIndex((r) => r.id === recipe.id);
     if (index === -1) store.recipes.push(recipe);
     else store.recipes[index] = recipe;
-    saveStore(store);
+    return saveStore(store);
   }
 
-  function deleteRecipe(id) {
+  function updateRecipe(id, mutate) {
     const store = loadStore();
-    store.recipes = store.recipes.filter((r) => r.id !== id);
+    const recipe = store.recipes.find((r) => r.id === id);
+    if (!recipe) return null;
+    mutate(recipe);
+    recipe.updatedAt = nowIso();
+    return saveStore(store) ? recipe : null;
+  }
+
+  function updateEinkauf(mutate) {
+    const store = loadStore();
+    mutate(store.einkauf, store);
     saveStore(store);
+    return store;
   }
 
-  function replaceAllRecipes(recipes) {
-    saveStore({ version: STORAGE_VERSION, recipes });
+  /* ---------- Fotos (IndexedDB) ---------- */
+
+  let dbPromise = null;
+
+  function openDb() {
+    if (!dbPromise) {
+      dbPromise = new Promise((resolve, reject) => {
+        if (!window.indexedDB) {
+          reject(new Error("no-indexeddb"));
+          return;
+        }
+        const rq = indexedDB.open("rezepte-fotos", 1);
+        rq.onupgradeneeded = () => {
+          const db = rq.result;
+          if (!db.objectStoreNames.contains("photos")) {
+            const s = db.createObjectStore("photos", { keyPath: "id" });
+            s.createIndex("recipeId", "recipeId");
+          }
+        };
+        rq.onsuccess = () => resolve(rq.result);
+        rq.onerror = () => reject(rq.error);
+      });
+      dbPromise.catch(() => { dbPromise = null; });
+    }
+    return dbPromise;
   }
 
-  /* ---------- routing ---------- */
+  function photoTx(mode, fn) {
+    return openDb().then(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const t = db.transaction("photos", mode);
+          let req;
+          try {
+            req = fn(t.objectStore("photos"));
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          t.oncomplete = () => resolve(req ? req.result : undefined);
+          t.onerror = () => reject(t.error);
+          t.onabort = () => reject(t.error);
+        })
+    );
+  }
+
+  const photoPut = (photo) => photoTx("readwrite", (s) => s.put(photo));
+  const photoGet = (id) => photoTx("readonly", (s) => s.get(id));
+  const photoDelete = (id) => photoTx("readwrite", (s) => s.delete(id));
+  const photoClear = () => photoTx("readwrite", (s) => s.clear());
+
+  async function photosOf(recipe) {
+    const found = await Promise.all(recipe.photos.map((id) => photoGet(id).catch(() => null)));
+    return found.filter(Boolean);
+  }
+
+  function loadImageElement(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("bad-image"));
+      };
+      img.src = url;
+    });
+  }
+
+  // Verkleinert auf höchstens 1280 Pixel Seitenlänge und speichert als JPEG (Qualität 0.8)
+  async function compressImage(file) {
+    let source;
+    if (window.createImageBitmap) {
+      try {
+        source = await createImageBitmap(file, { imageOrientation: "from-image" });
+      } catch (err) {
+        source = null;
+      }
+    }
+    if (!source) source = await loadImageElement(file);
+    const w = source.width || source.naturalWidth;
+    const h = source.height || source.naturalHeight;
+    if (!w || !h) throw new Error("bad-image");
+    const scale = Math.min(1, PHOTO_MAX_SIDE / Math.max(w, h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    if (source.close) source.close();
+    return canvas.toDataURL("image/jpeg", PHOTO_QUALITY);
+  }
+
+  /* ---------- Routing ---------- */
 
   function parseRoute() {
     const hash = (location.hash || "#/").replace(/^#/, "");
@@ -119,6 +308,7 @@
     if (parts.length === 0) return { name: "list" };
     if (parts[0] === "neu") return { name: "form", id: null };
     if (parts[0] === "backup") return { name: "backup" };
+    if (parts[0] === "einkauf") return { name: "einkauf" };
     if (parts[0] === "rezept" && parts[1]) return { name: "detail", id: decodeURIComponent(parts[1]) };
     if (parts[0] === "bearbeiten" && parts[1]) return { name: "form", id: decodeURIComponent(parts[1]) };
     return { name: "list" };
@@ -129,21 +319,35 @@
     else location.hash = hash;
   }
 
-  /* ---------- ui chrome ---------- */
+  /* ---------- Rahmen: Kopfzeile, Tabs, Toast, Dialoge ---------- */
 
   function iconBack() {
     return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15.5 5.5 8.5 12l7 6.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
-
+  function iconBook() {
+    return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15H7.5A2.5 2.5 0 0 0 5 20.5v-15Zm0 15A2.5 2.5 0 0 0 7.5 23H19v-5" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
+  function iconCart() {
+    return '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 4h2.4l2.1 11h10.2l1.8-8H6.2" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="19.5" r="1.4" fill="currentColor"/><circle cx="17" cy="19.5" r="1.4" fill="currentColor"/></svg>';
+  }
+  function iconMove() {
+    return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 4v16m0 0-3-3m3 3 3-3M16 20V4m0 0-3 3m3-3 3 3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  }
   function brandMark() {
     return '<img class="brand-mark" src="icons/icon-192.png" width="32" height="32" alt="">';
   }
 
+  function activeTab() {
+    const route = parseRoute();
+    return route.name === "einkauf" ? "einkauf" : "rezepte";
+  }
+
   function renderTopbar(options) {
-    const { back, right } = options || {};
+    const { back, right, nav, wide } = options || {};
+    const tab = activeTab();
     return (
       '<header class="topbar">' +
-        '<div class="wrap topbar-inner">' +
+        '<div class="wrap' + (wide ? " wrap-wide" : "") + ' topbar-inner">' +
           (back
             ? '<button class="icon-btn" type="button" data-go="' + escapeHtml(back) + '" aria-label="Zurück">' + iconBack() + "</button>"
             : "") +
@@ -151,10 +355,32 @@
             brandMark() +
             '<span class="brand-title">Meine Rezepte</span>' +
           "</a>" +
+          (nav
+            ? '<nav class="topnav" aria-label="Hauptmenü">' +
+                '<a class="topnav-link' + (tab === "rezepte" ? " is-active" : "") + '" href="#/" data-link>Rezepte</a>' +
+                '<a class="topnav-link' + (tab === "einkauf" ? " is-active" : "") + '" href="#/einkauf" data-link>Einkauf</a>' +
+              "</nav>"
+            : "") +
           (right || "") +
         "</div>" +
       "</header>"
     );
+  }
+
+  function renderTabbar() {
+    const tab = activeTab();
+    return (
+      '<nav class="tabbar" aria-label="Hauptmenü">' +
+        '<a class="tab' + (tab === "rezepte" ? " is-active" : "") + '" href="#/" data-link' + (tab === "rezepte" ? ' aria-current="page"' : "") + ">" +
+          iconBook() + "<span>Rezepte</span></a>" +
+        '<a class="tab' + (tab === "einkauf" ? " is-active" : "") + '" href="#/einkauf" data-link' + (tab === "einkauf" ? ' aria-current="page"' : "") + ">" +
+          iconCart() + "<span>Einkauf</span></a>" +
+      "</nav>"
+    );
+  }
+
+  function backupLink() {
+    return '<a class="btn btn-quiet" href="#/backup" data-link>Backup</a>';
   }
 
   function showToast(message) {
@@ -174,27 +400,20 @@
     dialogRoot.innerHTML = "";
   }
 
-  function openDialog({ title, text, actions }) {
+  function openDialog({ title, text, bodyHtml, actions, wide }) {
     const buttons = actions
       .map((action, i) => {
         const cls = "btn " + (action.className || "btn-ghost");
-        return (
-          '<button type="button" class="' +
-          cls +
-          '" data-dialog-action="' +
-          i +
-          '">' +
-          escapeHtml(action.label) +
-          "</button>"
-        );
+        return '<button type="button" class="' + cls + '" data-dialog-action="' + i + '">' + escapeHtml(action.label) + "</button>";
       })
       .join("");
 
     dialogRoot.innerHTML =
       '<div class="dialog-backdrop" role="presentation">' +
-        '<div class="dialog-card" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
-          '<h2 id="dialog-title">' + escapeHtml(title) + "</h2>" +
-          '<p>' + escapeHtml(text) + "</p>" +
+        '<div class="dialog-card' + (wide ? " dialog-wide" : "") + '" role="dialog" aria-modal="true" aria-labelledby="dialog-title">' +
+          (title ? '<h2 id="dialog-title">' + escapeHtml(title) + "</h2>" : "") +
+          (text ? "<p>" + escapeHtml(text) + "</p>" : "") +
+          (bodyHtml || "") +
           '<div class="dialog-actions">' + buttons + "</div>" +
         "</div>" +
       "</div>";
@@ -210,18 +429,14 @@
         if (action && typeof action.onClick === "function") action.onClick();
       });
     });
-
     const first = dialogRoot.querySelector("button");
     if (first) first.focus();
   }
 
-  /* ---------- views ---------- */
+  /* ---------- Ansicht: Rezeptliste ---------- */
 
   function renderList() {
     const recipes = getRecipes();
-    const right =
-      '<a class="btn btn-quiet" href="#/backup" data-link>Backup</a>';
-
     let body;
     if (recipes.length === 0) {
       body =
@@ -238,10 +453,10 @@
           .map((recipe) => {
             const count = linesOf(recipe.ingredients).length;
             return (
-              '<li>' +
+              "<li>" +
                 '<a class="recipe-card" href="#/rezept/' + encodeURIComponent(recipe.id) + '" data-link>' +
                   "<h2>" + escapeHtml(recipe.title) + "</h2>" +
-                  '<p class="recipe-meta">' + escapeHtml(pluralZutaten(count)) + "</p>" +
+                  '<p class="recipe-meta">' + escapeHtml(personsLabel(recipe.servings) + " · " + pluralZutaten(count)) + "</p>" +
                 "</a>" +
               "</li>"
             );
@@ -251,8 +466,8 @@
     }
 
     appEl.innerHTML =
-      renderTopbar({ right }) +
-      '<main class="main">' +
+      renderTopbar({ right: backupLink(), nav: true }) +
+      '<main class="main has-tabbar">' +
         '<div class="wrap">' +
           '<div class="page-head">' +
             "<div>" +
@@ -261,13 +476,89 @@
                 ? '<p class="lede">' + recipes.length + (recipes.length === 1 ? " Rezept" : " Rezepte") + "</p>"
                 : "") +
             "</div>" +
-            (recipes.length
-              ? '<a class="btn btn-primary btn-block" href="#/neu" data-link>Neues Rezept</a>'
-              : "") +
+            (recipes.length ? '<a class="btn btn-primary btn-block" href="#/neu" data-link>Neues Rezept</a>' : "") +
           "</div>" +
           body +
         "</div>" +
-      "</main>";
+      "</main>" +
+      renderTabbar();
+  }
+
+  /* ---------- Ansicht: Rezeptdetail ---------- */
+
+  function ingredientListHtml(recipe, persons) {
+    const lines = linesOf(recipe.ingredients);
+    if (!lines.length) return '<p class="muted">Keine Zutaten angegeben.</p>';
+    const factor = persons / recipe.servings;
+    return (
+      '<ul class="ingredient-list" id="ingredient-list">' +
+      lines.map((line) => "<li>" + escapeHtml(Lib.scaleLine(line, factor)) + "</li>").join("") +
+      "</ul>"
+    );
+  }
+
+  function servingsBoxHtml(recipe, persons) {
+    const changed = persons !== recipe.servings;
+    return (
+      '<div class="servings" id="servings-box">' +
+        '<span class="servings-label">Für</span>' +
+        '<button type="button" class="step-btn" data-action="servings-minus" aria-label="Eine Person weniger"' + (persons <= 1 ? " disabled" : "") + ">−</button>" +
+        '<output class="servings-value" id="servings-value" aria-live="polite">' + persons + "</output>" +
+        '<button type="button" class="step-btn" data-action="servings-plus" aria-label="Eine Person mehr"' + (persons >= 99 ? " disabled" : "") + ">+</button>" +
+        '<span class="servings-label">' + (persons === 1 ? "Person" : "Personen") + "</span>" +
+      "</div>" +
+      '<p class="hint servings-hint" id="servings-hint">' +
+        (changed
+          ? "Das Rezept ist für " + escapeHtml(personsLabel(recipe.servings)) + ' gedacht. <button type="button" class="btn-link" data-action="servings-reset">Zurücksetzen</button>'
+          : "Mit + und − rechnest du die Mengen um.") +
+      "</p>"
+    );
+  }
+
+  function notesHtml(recipe) {
+    const notes = recipe.notes.slice().sort((a, b) => (a.date < b.date ? 1 : -1));
+    const list = notes.length
+      ? '<ul class="note-list" id="note-list">' +
+        notes
+          .map(
+            (n) =>
+              '<li class="note">' +
+                '<div class="note-head"><time datetime="' + escapeHtml(n.date) + '">' + escapeHtml(formatNoteDate(n.date)) + "</time>" +
+                '<button type="button" class="btn-link btn-link-danger" data-action="note-delete" data-note-id="' + escapeHtml(n.id) + '">Löschen</button></div>' +
+                '<p class="note-text">' + escapeHtml(n.text) + "</p>" +
+              "</li>"
+          )
+          .join("") +
+        "</ul>"
+      : '<p class="muted" id="note-empty">Noch keine Notizen. Schreib auf, was du beim nächsten Mal ändern willst.</p>';
+    return (
+      '<form class="note-form" id="note-form">' +
+        '<label class="sr-only" for="note-text">Neue Notiz</label>' +
+        '<textarea id="note-text" rows="3" placeholder="z. B. Nächstes Mal weniger Salz"></textarea>' +
+        '<button type="submit" class="btn btn-ghost" id="note-add">Notiz hinzufügen</button>' +
+      "</form>" +
+      list
+    );
+  }
+
+  function photosHtml(photos) {
+    const grid = photos.length
+      ? '<div class="photo-grid" id="photo-grid">' +
+        photos
+          .map(
+            (p) =>
+              '<button type="button" class="photo-thumb" data-action="photo-open" data-photo-id="' + escapeHtml(p.id) + '" aria-label="Foto ansehen">' +
+                '<img src="' + escapeHtml(p.dataUrl) + '" alt="Foto zum Rezept" loading="lazy">' +
+              "</button>"
+          )
+          .join("") +
+        "</div>"
+      : '<p class="muted" id="photo-empty">Noch keine Fotos.</p>';
+    return (
+      grid +
+      '<button type="button" class="btn btn-ghost" id="photo-add" data-action="photo-add">Foto hinzufügen</button>' +
+      '<input class="file-input" id="photo-input" type="file" accept="image/*" multiple>'
+    );
   }
 
   function renderDetail(id) {
@@ -283,39 +574,188 @@
       return;
     }
 
-    const ingredients = linesOf(recipe.ingredients);
+    if (viewServings.id !== recipe.id) viewServings = { id: recipe.id, value: recipe.servings };
+    const persons = viewServings.value;
     const steps = linesOf(recipe.instructions);
-
-    const ingredientBlock = ingredients.length
-      ? "<ul class=\"ingredient-list\">" +
-        ingredients.map((item) => "<li>" + escapeHtml(item) + "</li>").join("") +
-        "</ul>"
-      : '<p class="muted">Keine Zutaten angegeben.</p>';
-
     const stepBlock = steps.length
-      ? "<ol class=\"step-list\">" +
-        steps.map((item) => "<li><span>" + escapeHtml(item) + "</span></li>").join("") +
-        "</ol>"
+      ? '<ol class="step-list">' + steps.map((item) => "<li><span>" + escapeHtml(item) + "</span></li>").join("") + "</ol>"
       : '<p class="muted">Keine Zubereitung angegeben.</p>';
 
     appEl.innerHTML =
-      renderTopbar({ back: "#/" }) +
-      '<main class="main"><div class="wrap" id="recipe-detail">' +
+      renderTopbar({ back: "#/", nav: true }) +
+      '<main class="main has-tabbar"><div class="wrap" id="recipe-detail" data-recipe-id="' + escapeHtml(recipe.id) + '">' +
         '<h1 class="recipe-title">' + escapeHtml(recipe.title) + "</h1>" +
         '<div class="detail-actions">' +
           '<a class="btn btn-primary" href="#/bearbeiten/' + encodeURIComponent(recipe.id) + '" data-link>Bearbeiten</a>' +
           '<button type="button" class="btn btn-danger" data-delete="' + escapeHtml(recipe.id) + '">Löschen</button>' +
         "</div>" +
-        '<section class="section">' +
-          "<h2>Zutaten</h2>" +
-          ingredientBlock +
+        '<section class="section"><h2>Zutaten</h2>' +
+          '<div id="servings-wrap">' + servingsBoxHtml(recipe, persons) + "</div>" +
+          '<div id="ingredients-wrap">' + ingredientListHtml(recipe, persons) + "</div>" +
         "</section>" +
-        '<section class="section">' +
-          "<h2>Zubereitung</h2>" +
-          stepBlock +
-        "</section>" +
-      "</div></main>";
+        '<section class="section"><h2>Zubereitung</h2>' + stepBlock + "</section>" +
+        '<section class="section"><h2>Notizen</h2><div id="notes-wrap">' + notesHtml(recipe) + "</div></section>" +
+        '<section class="section"><h2>Fotos</h2><div id="photos-wrap" class="photos-wrap"><p class="muted">Fotos werden geladen …</p></div></section>' +
+      "</div></main>" +
+      renderTabbar();
+
+    refreshPhotos(recipe.id, renderToken);
   }
+
+  async function refreshPhotos(recipeId, token) {
+    const wrap = document.getElementById("photos-wrap");
+    if (!wrap) return;
+    const recipe = getRecipe(recipeId);
+    if (!recipe) return;
+    let photos = [];
+    let failed = false;
+    try {
+      photos = await photosOf(recipe);
+    } catch (err) {
+      failed = true;
+      console.warn("Fotos konnten nicht geladen werden:", err);
+    }
+    if (token != null && token !== renderToken) return;
+    const target = document.getElementById("photos-wrap");
+    if (!target) return;
+    target.innerHTML = photosHtml(photos) + (failed ? '<p class="muted">Die Fotos konnten gerade nicht geladen werden.</p>' : "");
+  }
+
+  function updateServingsView() {
+    const recipe = getRecipe(viewServings.id);
+    if (!recipe) return;
+    const wrap = document.getElementById("servings-wrap");
+    const ing = document.getElementById("ingredients-wrap");
+    if (wrap) wrap.innerHTML = servingsBoxHtml(recipe, viewServings.value);
+    if (ing) ing.innerHTML = ingredientListHtml(recipe, viewServings.value);
+  }
+
+  function currentDetailId() {
+    const el = document.getElementById("recipe-detail");
+    return el ? el.getAttribute("data-recipe-id") : null;
+  }
+
+  function addNote(form) {
+    const id = currentDetailId();
+    const input = document.getElementById("note-text");
+    const text = String(input.value || "").trim();
+    if (!id || !text) {
+      input.focus();
+      return;
+    }
+    const recipe = updateRecipe(id, (r) => {
+      r.notes.push({ id: newId(), date: nowIso(), text });
+    });
+    if (!recipe) return;
+    document.getElementById("notes-wrap").innerHTML = notesHtml(recipe);
+    showToast("Notiz gespeichert.");
+  }
+
+  function confirmDeleteNote(noteId) {
+    const id = currentDetailId();
+    if (!id) return;
+    openDialog({
+      title: "Notiz löschen?",
+      text: "Die Notiz wird unwiderruflich gelöscht.",
+      actions: [
+        { label: "Abbrechen", className: "btn-ghost" },
+        {
+          label: "Ja, löschen",
+          className: "btn-danger",
+          onClick: () => {
+            const recipe = updateRecipe(id, (r) => {
+              r.notes = r.notes.filter((n) => n.id !== noteId);
+            });
+            if (recipe) {
+              document.getElementById("notes-wrap").innerHTML = notesHtml(recipe);
+              showToast("Notiz gelöscht.");
+            }
+          }
+        }
+      ]
+    });
+  }
+
+  async function addPhotos(files) {
+    const id = currentDetailId();
+    if (!id || !files.length) return;
+    let added = 0;
+    let failed = 0;
+    for (const file of files) {
+      try {
+        const dataUrl = await compressImage(file);
+        const photo = { id: newId(), recipeId: id, dataUrl, createdAt: nowIso() };
+        await photoPut(photo);
+        const ok = updateRecipe(id, (r) => {
+          r.photos.push(photo.id);
+        });
+        if (!ok) {
+          await photoDelete(photo.id).catch(() => {});
+          failed += 1;
+        } else {
+          added += 1;
+        }
+      } catch (err) {
+        console.warn("Foto konnte nicht gespeichert werden:", err);
+        failed += 1;
+      }
+    }
+    if (currentDetailId() === id) await refreshPhotos(id, null);
+    if (failed && !added) showToast("Das Foto konnte nicht gespeichert werden.");
+    else if (failed) showToast(added + " Foto(s) gespeichert, " + failed + " nicht.");
+    else showToast(added === 1 ? "Foto gespeichert." : added + " Fotos gespeichert.");
+  }
+
+  async function openPhotoViewer(photoId) {
+    let photo = null;
+    try {
+      photo = await photoGet(photoId);
+    } catch (err) {
+      photo = null;
+    }
+    if (!photo) {
+      showToast("Dieses Foto wurde nicht gefunden.");
+      return;
+    }
+    openDialog({
+      wide: true,
+      bodyHtml: '<img class="photo-large" id="photo-large" src="' + escapeHtml(photo.dataUrl) + '" alt="Foto zum Rezept">',
+      actions: [
+        { label: "Schliessen", className: "btn-primary" },
+        { label: "Foto löschen", className: "btn-danger", onClick: () => confirmDeletePhoto(photoId) }
+      ]
+    });
+  }
+
+  function confirmDeletePhoto(photoId) {
+    const id = currentDetailId();
+    if (!id) return;
+    openDialog({
+      title: "Foto löschen?",
+      text: "Das Foto wird unwiderruflich gelöscht.",
+      actions: [
+        { label: "Abbrechen", className: "btn-ghost" },
+        {
+          label: "Ja, löschen",
+          className: "btn-danger",
+          onClick: async () => {
+            try {
+              await photoDelete(photoId);
+            } catch (err) {
+              console.warn(err);
+            }
+            updateRecipe(id, (r) => {
+              r.photos = r.photos.filter((p) => p !== photoId);
+            });
+            await refreshPhotos(id, null);
+            showToast("Foto gelöscht.");
+          }
+        }
+      ]
+    });
+  }
+
+  /* ---------- Ansicht: Formular ---------- */
 
   function renderForm(id) {
     const existing = id ? getRecipe(id) : null;
@@ -324,16 +764,12 @@
       showToast("Dieses Rezept gibt es nicht mehr.");
       return;
     }
-
     const isEdit = Boolean(existing);
-    const title = isEdit ? existing.title : "";
-    const ingredients = isEdit ? existing.ingredients : "";
-    const instructions = isEdit ? existing.instructions : "";
 
     appEl.innerHTML =
       renderTopbar({ back: existing ? "#/rezept/" + encodeURIComponent(existing.id) : "#/" }) +
       '<main class="main"><div class="wrap">' +
-        "<div class=\"page-head\"><h1>" + (isEdit ? "Rezept bearbeiten" : "Neues Rezept") + "</h1></div>" +
+        '<div class="page-head"><h1>' + (isEdit ? "Rezept bearbeiten" : "Neues Rezept") + "</h1></div>" +
         '<form class="form" id="recipe-form" novalidate>' +
           (existing ? '<input type="hidden" name="recipe-id" value="' + escapeHtml(existing.id) + '">' : "") +
           '<div class="field">' +
@@ -341,9 +777,14 @@
             '<input id="field-title" name="title" type="text" required maxlength="200" autocomplete="off" placeholder="z. B. Rösti mit Ei">' +
             '<div class="field-error" id="title-error"></div>' +
           "</div>" +
+          '<div class="field field-short">' +
+            '<label for="field-servings">Für wie viele Personen?</label>' +
+            '<input id="field-servings" name="servings" type="number" inputmode="numeric" min="1" max="99" step="1" value="' + DEFAULT_SERVINGS + '">' +
+            '<p class="hint">Die Mengen in den Zutaten gelten für diese Anzahl.</p>' +
+          "</div>" +
           '<div class="field">' +
             '<label for="field-ingredients">Zutaten</label>' +
-            '<p class="hint">Eine Zutat pro Zeile.</p>' +
+            '<p class="hint">Eine Zutat pro Zeile, am besten mit Menge, z. B. «200 g Mehl» oder «2 Eier». Nur dann kann ich umrechnen.</p>' +
             '<textarea id="field-ingredients" name="ingredients" rows="8" placeholder="800 g Kartoffeln&#10;1 Zwiebel&#10;Salz, Pfeffer, Butter"></textarea>' +
           "</div>" +
           '<div class="field">' +
@@ -360,52 +801,17 @@
         "</form>" +
       "</div></main>";
 
-    const form = document.getElementById("recipe-form");
-    document.getElementById("field-title").value = title;
-    document.getElementById("field-ingredients").value = ingredients;
-    document.getElementById("field-instructions").value = instructions;
+    if (existing) {
+      document.getElementById("field-title").value = existing.title;
+      document.getElementById("field-servings").value = existing.servings;
+      document.getElementById("field-ingredients").value = existing.ingredients;
+      document.getElementById("field-instructions").value = existing.instructions;
+    }
     document.getElementById("field-title").focus();
   }
 
-  function renderBackup() {
-    appEl.innerHTML =
-      renderTopbar({ back: "#/" }) +
-      '<main class="main"><div class="wrap">' +
-        '<div class="page-head"><h1>Backup</h1></div>' +
-        '<p class="lede" style="margin-bottom:20px">Deine Rezepte bleiben in diesem Browser gespeichert. Damit nichts verloren geht, sichere sie ab und zu als Datei.</p>' +
-        '<section class="backup-card">' +
-          "<h2>Exportieren</h2>" +
-          "<p>Speichert alle Rezepte als JSON-Datei auf deinem Gerät.</p>" +
-          '<button type="button" class="btn btn-primary" id="btn-export">Rezepte exportieren</button>' +
-        "</section>" +
-        '<section class="backup-card">' +
-          "<h2>Importieren</h2>" +
-          "<p>Laedt Rezepte aus einer zuvor exportierten Datei. Du kannst sie zu den bisherigen hinzufügen oder alle ersetzen.</p>" +
-          '<button type="button" class="btn btn-ghost" id="btn-import">Rezepte importieren</button>' +
-          '<input class="file-input" id="import-file" type="file" accept="application/json,.json">' +
-        "</section>" +
-      "</div></main>";
-  }
-
-  function render() {
-    closeDialog();
-    const route = parseRoute();
-    if (route.name === "list") renderList();
-    else if (route.name === "detail") renderDetail(route.id);
-    else if (route.name === "form") renderForm(route.id);
-    else if (route.name === "backup") renderBackup();
-    else renderList();
-
-    window.scrollTo(0, 0);
-  }
-
-  /* ---------- form / backup actions ---------- */
-
   function onSubmitRecipe(form) {
     const titleInput = document.getElementById("field-title");
-    const ingredientsInput = document.getElementById("field-ingredients");
-    const instructionsInput = document.getElementById("field-instructions");
-    const idInput = form.querySelector('input[name="recipe-id"]');
     const title = String(titleInput.value || "").trim();
     const errorEl = document.getElementById("title-error");
     if (!title) {
@@ -415,17 +821,21 @@
     }
     if (errorEl) errorEl.textContent = "";
 
-    const existingId = idInput ? idInput.value : "";
-    const existing = existingId ? getRecipe(existingId) : null;
+    const idInput = form.querySelector('input[name="recipe-id"]');
+    const existing = idInput && idInput.value ? getRecipe(idInput.value) : null;
     const recipe = {
       id: existing ? existing.id : newId(),
       title,
-      ingredients: String(ingredientsInput.value || "").replace(/\r\n/g, "\n"),
-      instructions: String(instructionsInput.value || "").replace(/\r\n/g, "\n"),
+      servings: cleanServings(document.getElementById("field-servings").value),
+      ingredients: String(document.getElementById("field-ingredients").value || "").replace(/\r\n/g, "\n"),
+      instructions: String(document.getElementById("field-instructions").value || "").replace(/\r\n/g, "\n"),
+      notes: existing ? existing.notes : [],
+      photos: existing ? existing.photos : [],
       createdAt: existing ? existing.createdAt : nowIso(),
       updatedAt: nowIso()
     };
-    upsertRecipe(recipe);
+    if (!upsertRecipe(recipe)) return;
+    viewServings = { id: null, value: DEFAULT_SERVINGS };
     showToast("Rezept gespeichert.");
     go("#/rezept/" + encodeURIComponent(recipe.id));
   }
@@ -435,18 +845,24 @@
     if (!recipe) return;
     openDialog({
       title: "Rezept löschen?",
-      text: "«" + recipe.title + "» wird unwiderruflich gelöscht.",
+      text: "«" + recipe.title + "» wird mit allen Notizen und Fotos unwiderruflich gelöscht.",
       actions: [
-        {
-          label: "Abbrechen",
-          className: "btn-ghost",
-          onClick: () => {}
-        },
+        { label: "Abbrechen", className: "btn-ghost" },
         {
           label: "Ja, löschen",
           className: "btn-danger",
-          onClick: () => {
-            deleteRecipe(id);
+          onClick: async () => {
+            for (const photoId of recipe.photos) {
+              try {
+                await photoDelete(photoId);
+              } catch (err) {
+                console.warn(err);
+              }
+            }
+            const store = loadStore();
+            store.recipes = store.recipes.filter((r) => r.id !== id);
+            delete store.einkauf.selection[id];
+            saveStore(store);
             showToast("Rezept gelöscht.");
             go("#/");
           }
@@ -455,24 +871,258 @@
     });
   }
 
-  function exportRecipes() {
+  /* ---------- Ansicht: Einkauf ---------- */
+
+  function shoppingState() {
     const store = loadStore();
-    const payload = {
-      version: STORAGE_VERSION,
-      exportedAt: nowIso(),
-      recipes: store.recipes
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const filename = "rezepte-" + formatLocalDate(new Date()) + ".json";
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast("Backup gespeichert.");
+    const recipes = store.recipes.slice().sort((a, b) => a.title.localeCompare(b.title, "de-CH"));
+    const known = new Set(recipes.map((r) => r.id));
+    const selection = {};
+    for (const id of Object.keys(store.einkauf.selection)) {
+      if (known.has(id)) selection[id] = store.einkauf.selection[id];
+    }
+    const groups = Lib.buildShoppingList(recipes, selection, store.einkauf.overrides);
+    return { recipes, selection, groups, checked: store.einkauf.checked, overrides: store.einkauf.overrides };
+  }
+
+  function selectionHtml(state) {
+    if (!state.recipes.length) {
+      return (
+        '<div class="empty" id="shop-no-recipes"><div class="empty-emoji" aria-hidden="true">🛒</div>' +
+        "<h2>Noch keine Rezepte</h2><p>Sobald du Rezepte angelegt hast, kannst du hier einkaufen planen.</p>" +
+        '<a class="btn btn-primary" href="#/neu" data-link>Neues Rezept</a></div>'
+      );
+    }
+    return (
+      '<ul class="pick-list" id="pick-list">' +
+      state.recipes
+        .map((r) => {
+          const persons = state.selection[r.id];
+          const on = persons != null;
+          return (
+            '<li class="pick' + (on ? " is-on" : "") + '" data-recipe-id="' + escapeHtml(r.id) + '">' +
+              '<button type="button" class="pick-toggle" data-action="pick-toggle" data-id="' + escapeHtml(r.id) + '" role="checkbox" aria-checked="' + on + '">' +
+                '<span class="box" aria-hidden="true"></span>' +
+                '<span class="pick-title">' + escapeHtml(r.title) + "</span>" +
+              "</button>" +
+              (on
+                ? '<div class="pick-persons">' +
+                    '<span class="servings-label">Für</span>' +
+                    '<button type="button" class="step-btn" data-action="pick-minus" data-id="' + escapeHtml(r.id) + '" aria-label="Eine Person weniger für ' + escapeHtml(r.title) + '"' + (persons <= 1 ? " disabled" : "") + ">−</button>" +
+                    '<output class="servings-value">' + persons + "</output>" +
+                    '<button type="button" class="step-btn" data-action="pick-plus" data-id="' + escapeHtml(r.id) + '" aria-label="Eine Person mehr für ' + escapeHtml(r.title) + '"' + (persons >= 99 ? " disabled" : "") + ">+</button>" +
+                    '<span class="servings-label">' + (persons === 1 ? "Person" : "Personen") + "</span>" +
+                  "</div>"
+                : "") +
+            "</li>"
+          );
+        })
+        .join("") +
+      "</ul>"
+    );
+  }
+
+  function shoppingListHtml(state) {
+    const selectedCount = Object.keys(state.selection).length;
+    if (!state.recipes.length) return "";
+    if (!selectedCount) {
+      return '<p class="muted shop-hint" id="shop-empty">Wähle oben ein oder mehrere Gerichte aus. Dann erscheint hier deine Einkaufsliste.</p>';
+    }
+    if (!state.groups.length) {
+      return '<p class="muted shop-hint" id="shop-empty">In den gewählten Gerichten stehen keine Zutaten.</p>';
+    }
+    let total = 0;
+    let done = 0;
+    for (const g of state.groups) {
+      for (const it of g.items) {
+        total += 1;
+        if (state.checked[it.key]) done += 1;
+      }
+    }
+    const groups = state.groups
+      .map(
+        (g) =>
+          '<section class="shop-group" data-category="' + escapeHtml(g.category) + '">' +
+            "<h3>" + escapeHtml(g.category) + "</h3>" +
+            '<ul class="shop-items">' +
+            g.items
+              .map((it) => {
+                const isDone = Boolean(state.checked[it.key]);
+                return (
+                  '<li class="shop-item' + (isDone ? " is-done" : "") + '">' +
+                    '<button type="button" class="shop-check" data-action="shop-toggle" data-key="' + escapeHtml(it.key) + '" role="checkbox" aria-checked="' + isDone + '">' +
+                      '<span class="box" aria-hidden="true"></span>' +
+                      '<span class="shop-text">' +
+                        (it.text ? '<span class="shop-qty">' + escapeHtml(it.text) + "</span> " : "") +
+                        '<span class="shop-name">' + escapeHtml(it.name) + "</span>" +
+                      "</span>" +
+                    "</button>" +
+                    '<button type="button" class="shop-move" data-action="shop-category" data-stem="' + escapeHtml(it.stem) + '" data-name="' + escapeHtml(it.name) + '" aria-label="Abteilung ändern für ' + escapeHtml(it.name) + '" title="Abteilung ändern">' + iconMove() + "</button>" +
+                  "</li>"
+                );
+              })
+              .join("") +
+            "</ul>" +
+          "</section>"
+      )
+      .join("");
+    return (
+      '<div class="shop-head">' +
+        '<p class="lede" id="shop-count">' + total + (total === 1 ? " Artikel" : " Artikel") + (done ? " · " + done + " erledigt" : "") + "</p>" +
+        (done ? '<button type="button" class="btn btn-ghost btn-small" data-action="shop-reset">Haken entfernen</button>' : "") +
+      "</div>" +
+      groups +
+      '<p class="hint shop-tip">Tipp: Mit dem Pfeil-Symbol rechts verschiebst du eine Zutat in eine andere Abteilung. Das merke ich mir.</p>'
+    );
+  }
+
+  function renderEinkauf() {
+    const state = shoppingState();
+    appEl.innerHTML =
+      renderTopbar({ right: backupLink(), nav: true, wide: true }) +
+      '<main class="main has-tabbar">' +
+        '<div class="wrap wrap-wide">' +
+          '<div class="page-head"><h1>Einkauf</h1></div>' +
+          '<div class="shop-layout">' +
+            '<section class="shop-col" aria-labelledby="pick-heading">' +
+              '<h2 class="col-title" id="pick-heading">Was kochst du?</h2>' +
+              '<div id="shop-select">' + selectionHtml(state) + "</div>" +
+            "</section>" +
+            '<section class="shop-col" aria-labelledby="list-heading">' +
+              '<h2 class="col-title" id="list-heading">Einkaufsliste</h2>' +
+              '<div id="shop-list">' + shoppingListHtml(state) + "</div>" +
+            "</section>" +
+          "</div>" +
+        "</div>" +
+      "</main>" +
+      renderTabbar();
+  }
+
+  function refreshEinkauf(selectionToo) {
+    const state = shoppingState();
+    const sel = document.getElementById("shop-select");
+    const list = document.getElementById("shop-list");
+    if (selectionToo && sel) sel.innerHTML = selectionHtml(state);
+    if (list) list.innerHTML = shoppingListHtml(state);
+  }
+
+  function pickToggle(id) {
+    const recipe = getRecipe(id);
+    if (!recipe) return;
+    updateEinkauf((e) => {
+      if (e.selection[id] != null) delete e.selection[id];
+      else e.selection[id] = recipe.servings;
+    });
+    refreshEinkauf(true);
+  }
+
+  function pickChange(id, delta) {
+    updateEinkauf((e) => {
+      const cur = Number(e.selection[id]);
+      if (!(cur >= 1)) return;
+      e.selection[id] = Math.min(99, Math.max(1, cur + delta));
+    });
+    refreshEinkauf(true);
+  }
+
+  function shopToggle(key) {
+    updateEinkauf((e) => {
+      if (e.checked[key]) delete e.checked[key];
+      else e.checked[key] = true;
+    });
+    refreshEinkauf(false);
+  }
+
+  function chooseCategory(stem, name) {
+    const store = loadStore();
+    const overridden = store.einkauf.overrides[stem];
+    const actions = Lib.CATEGORIES.map((cat) => ({
+      label: (overridden === cat ? "✓ " : "") + cat,
+      className: overridden === cat ? "btn-primary" : "btn-ghost",
+      onClick: () => {
+        updateEinkauf((e) => {
+          e.overrides[stem] = cat;
+        });
+        refreshEinkauf(false);
+        showToast("«" + name + "» ist jetzt bei " + cat + ".");
+      }
+    }));
+    if (overridden) {
+      actions.push({
+        label: "Wieder automatisch",
+        className: "btn-ghost",
+        onClick: () => {
+          updateEinkauf((e) => {
+            delete e.overrides[stem];
+          });
+          refreshEinkauf(false);
+        }
+      });
+    }
+    actions.push({ label: "Abbrechen", className: "btn-quiet" });
+    openDialog({
+      title: "In welche Abteilung gehört «" + name + "»?",
+      actions,
+      wide: true
+    });
+  }
+
+  /* ---------- Ansicht: Backup ---------- */
+
+  function renderBackup() {
+    appEl.innerHTML =
+      renderTopbar({ back: "#/", nav: true }) +
+      '<main class="main has-tabbar"><div class="wrap">' +
+        '<div class="page-head"><h1>Backup</h1></div>' +
+        '<p class="lede" style="margin-bottom:20px">Deine Rezepte, Notizen und Fotos bleiben in diesem Browser gespeichert. Damit nichts verloren geht, sichere sie ab und zu als Datei.</p>' +
+        '<section class="backup-card">' +
+          "<h2>Exportieren</h2>" +
+          "<p>Speichert alle Rezepte mit Notizen und Fotos (und deine Einkaufs-Einstellungen) als eine Datei auf deinem Gerät. Mit vielen Fotos kann die Datei etwas gross werden.</p>" +
+          '<button type="button" class="btn btn-primary" id="btn-export">Rezepte exportieren</button>' +
+        "</section>" +
+        '<section class="backup-card">' +
+          "<h2>Importieren</h2>" +
+          "<p>Lädt Rezepte aus einer zuvor exportierten Datei. Du kannst sie zu den bisherigen hinzufügen oder alle ersetzen. Auch Dateien aus der ersten Version der App funktionieren.</p>" +
+          '<button type="button" class="btn btn-ghost" id="btn-import">Rezepte importieren</button>' +
+          '<input class="file-input" id="import-file" type="file" accept="application/json,.json">' +
+        "</section>" +
+      "</div></main>" +
+      renderTabbar();
+  }
+
+  async function exportRecipes() {
+    try {
+      const store = loadStore();
+      const recipes = [];
+      for (const r of store.recipes) {
+        const photos = (await photosOf(r)).map((p) => ({ id: p.id, dataUrl: p.dataUrl, createdAt: p.createdAt }));
+        recipes.push(Object.assign({}, r, { photos }));
+      }
+      const payload = {
+        version: STORAGE_VERSION,
+        exportedAt: nowIso(),
+        recipes,
+        einkauf: store.einkauf
+      };
+      const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+      const filename = "rezepte-" + formatLocalDate(new Date()) + ".json";
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast("Backup gespeichert.");
+    } catch (err) {
+      console.warn("Export fehlgeschlagen:", err);
+      openDialog({
+        title: "Export nicht möglich",
+        text: "Das Backup konnte nicht erstellt werden. Bitte versuche es noch einmal.",
+        actions: [{ label: "Schliessen", className: "btn-primary" }]
+      });
+    }
   }
 
   function parseBackupPayload(text) {
@@ -482,10 +1132,12 @@
     } catch (err) {
       throw new Error("invalid-json");
     }
-
     let list;
+    let einkauf = null;
     if (data && typeof data === "object" && Array.isArray(data.recipes)) {
+      if (Number(data.version) > STORAGE_VERSION) throw new Error("too-new");
       list = data.recipes;
+      einkauf = data.einkauf && typeof data.einkauf === "object" ? cleanEinkauf(data.einkauf) : null;
     } else if (Array.isArray(data)) {
       list = data;
     } else {
@@ -497,111 +1149,140 @@
       if (!entry || typeof entry !== "object") continue;
       const title = String(entry.title || "").trim();
       if (!title) continue;
-      const ingredients = entry.ingredients != null ? String(entry.ingredients) : "";
-      const instructions =
-        entry.instructions != null
-          ? String(entry.instructions)
-          : entry.zubereitung != null
-            ? String(entry.zubereitung)
-            : "";
-      cleaned.push({
+      const recipe = {
         id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : newId(),
         title,
-        ingredients,
-        instructions,
+        ingredients: entry.ingredients != null ? String(entry.ingredients) : "",
+        instructions:
+          entry.instructions != null ? String(entry.instructions) : entry.zubereitung != null ? String(entry.zubereitung) : "",
+        // nur gesetzt, wenn die Datei das Feld wirklich enthält (alte Backups haben es nicht)
+        servings: entry.servings != null ? cleanServings(entry.servings) : undefined,
+        notes: Array.isArray(entry.notes) ? cleanNotes(entry.notes) : undefined,
+        photoData: undefined,
         createdAt: typeof entry.createdAt === "string" ? entry.createdAt : nowIso(),
         updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : nowIso()
+      };
+      if (Array.isArray(entry.photos)) {
+        recipe.photoData = [];
+        for (const p of entry.photos) {
+          if (p && typeof p === "object" && typeof p.dataUrl === "string" && /^data:image\//.test(p.dataUrl)) {
+            recipe.photoData.push({
+              id: typeof p.id === "string" && p.id ? p.id : newId(),
+              dataUrl: p.dataUrl,
+              createdAt: typeof p.createdAt === "string" ? p.createdAt : nowIso()
+            });
+          }
+        }
+      }
+      cleaned.push(recipe);
+    }
+    if (list.length > 0 && cleaned.length === 0) throw new Error("no-valid-recipes");
+    return { recipes: cleaned, einkauf };
+  }
+
+  async function savePhotosOf(recipe) {
+    for (const p of recipe.photoData || []) {
+      await photoPut({ id: p.id, recipeId: recipe.id, dataUrl: p.dataUrl, createdAt: p.createdAt });
+    }
+  }
+
+  async function applyImport(parsed, mode) {
+    const incoming = parsed.recipes;
+    try {
+      if (mode === "replace") {
+        await photoClear();
+        const store = {
+          version: STORAGE_VERSION,
+          recipes: [],
+          einkauf: parsed.einkauf || cleanEinkauf(null)
+        };
+        for (const inc of incoming) {
+          await savePhotosOf(inc);
+          store.recipes.push(
+            normalizeRecipe(Object.assign({}, inc, { photos: (inc.photoData || []).map((p) => p.id) }))
+          );
+        }
+        if (!saveStore(store)) return;
+        showToast(
+          incoming.length === 1
+            ? "1 Rezept wurde importiert. Die bisherigen wurden ersetzt."
+            : incoming.length + " Rezepte wurden importiert. Die bisherigen wurden ersetzt."
+        );
+      } else {
+        const store = loadStore();
+        const byId = new Map(store.recipes.map((r) => [r.id, r]));
+        let added = 0;
+        let updated = 0;
+        for (const inc of incoming) {
+          const old = byId.get(inc.id);
+          let photoIds;
+          if (inc.photoData) {
+            if (old) for (const pid of old.photos) await photoDelete(pid).catch(() => {});
+            await savePhotosOf(inc);
+            photoIds = inc.photoData.map((p) => p.id);
+          } else {
+            photoIds = old ? old.photos : [];
+          }
+          const merged = normalizeRecipe({
+            id: inc.id,
+            title: inc.title,
+            ingredients: inc.ingredients,
+            instructions: inc.instructions,
+            servings: inc.servings != null ? inc.servings : old ? old.servings : DEFAULT_SERVINGS,
+            notes: inc.notes != null ? inc.notes : old ? old.notes : [],
+            photos: photoIds,
+            createdAt: old ? old.createdAt : inc.createdAt,
+            updatedAt: inc.updatedAt
+          });
+          if (old) updated += 1;
+          else added += 1;
+          byId.set(merged.id, merged);
+        }
+        store.recipes = Array.from(byId.values());
+        if (parsed.einkauf) {
+          Object.assign(store.einkauf.selection, parsed.einkauf.selection);
+          Object.assign(store.einkauf.checked, parsed.einkauf.checked);
+          Object.assign(store.einkauf.overrides, parsed.einkauf.overrides);
+        }
+        if (!saveStore(store)) return;
+        const parts = [];
+        if (added) parts.push(added === 1 ? "1 neu" : added + " neu");
+        if (updated) parts.push(updated === 1 ? "1 aktualisiert" : updated + " aktualisiert");
+        showToast(parts.length ? "Import abgeschlossen: " + parts.join(", ") + "." : "Keine Änderungen.");
+      }
+    } catch (err) {
+      console.warn("Import fehlgeschlagen:", err);
+      openDialog({
+        title: "Import nicht vollständig",
+        text: "Beim Speichern ist etwas schiefgegangen, vielleicht ist der Speicherplatz knapp. Bitte prüfe deine Rezepte.",
+        actions: [{ label: "Schliessen", className: "btn-primary" }]
       });
     }
-
-    if (list.length > 0 && cleaned.length === 0) {
-      throw new Error("no-valid-recipes");
-    }
-    return cleaned;
-  }
-
-  function mergeRecipes(incoming) {
-    const store = loadStore();
-    const byId = new Map(store.recipes.map((r) => [r.id, r]));
-    let added = 0;
-    let updated = 0;
-    for (const recipe of incoming) {
-      if (byId.has(recipe.id)) {
-        byId.set(recipe.id, recipe);
-        updated += 1;
-      } else {
-        byId.set(recipe.id, recipe);
-        added += 1;
-      }
-    }
-    saveStore({ version: STORAGE_VERSION, recipes: Array.from(byId.values()) });
-    return { added, updated, total: incoming.length };
-  }
-
-  function describeImport(result, replaced) {
-    if (replaced) {
-      const n = result.total;
-      if (n === 0) return "Alle Rezepte wurden durch die Datei ersetzt (0 Rezepte).";
-      if (n === 1) return "1 Rezept wurde importiert. Die bisherigen wurden ersetzt.";
-      return n + " Rezepte wurden importiert. Die bisherigen wurden ersetzt.";
-    }
-    const parts = [];
-    if (result.added) parts.push(result.added === 1 ? "1 neu" : result.added + " neu");
-    if (result.updated) parts.push(result.updated === 1 ? "1 aktualisiert" : result.updated + " aktualisiert");
-    if (parts.length === 0) return "Keine Änderungen. Die Rezepte waren schon vorhanden.";
-    return "Import abgeschlossen: " + parts.join(", ") + ".";
-  }
-
-  function applyImport(incoming, mode) {
-    if (mode === "replace") {
-      replaceAllRecipes(incoming);
-      showToast(describeImport({ total: incoming.length }, true));
-    } else {
-      const result = mergeRecipes(incoming);
-      showToast(describeImport(result, false));
-    }
+    viewServings = { id: null, value: DEFAULT_SERVINGS };
     go("#/");
     render();
   }
 
-  function askImportMode(incoming) {
-    const countLabel =
-      incoming.length === 0
-        ? "Die Datei enthält keine Rezepte."
-        : incoming.length === 1
-          ? "Die Datei enthält 1 Rezept."
-          : "Die Datei enthält " + incoming.length + " Rezepte.";
-
-    if (incoming.length === 0) {
+  function askImportMode(parsed) {
+    const n = parsed.recipes.length;
+    if (n === 0) {
       openDialog({
         title: "Keine Rezepte in der Datei",
-        text: countLabel + " Es wird nichts geändert.",
-        actions: [{ label: "Schliessen", className: "btn-primary", onClick: () => {} }]
+        text: "Die Datei enthält keine Rezepte. Es wird nichts geändert.",
+        actions: [{ label: "Schliessen", className: "btn-primary" }]
       });
       return;
     }
-
+    const countLabel = n === 1 ? "Die Datei enthält 1 Rezept." : "Die Datei enthält " + n + " Rezepte.";
     openDialog({
       title: "Rezepte importieren",
       text:
         countLabel +
-        " Wie sollen sie übernommen werden? «Hinzufügen» ergaenzt deine bisherigen Rezepte (gleiche Rezepte werden aktualisiert). «Ersetzen» behält nur die Rezepte aus der Datei.",
+        " Wie sollen sie übernommen werden? «Hinzufügen» ergänzt deine bisherigen Rezepte (gleiche Rezepte werden aktualisiert). «Ersetzen» behält nur die Rezepte aus der Datei.",
       actions: [
-        {
-          label: "Zu den bisherigen hinzufügen",
-          className: "btn-primary",
-          onClick: () => applyImport(incoming, "merge")
-        },
-        {
-          label: "Alle bisherigen ersetzen",
-          className: "btn-danger",
-          onClick: () => applyImport(incoming, "replace")
-        },
-        {
-          label: "Abbrechen",
-          className: "btn-ghost",
-          onClick: () => {}
-        }
+        { label: "Zu den bisherigen hinzufügen", className: "btn-primary", onClick: () => applyImport(parsed, "merge") },
+        { label: "Alle bisherigen ersetzen", className: "btn-danger", onClick: () => applyImport(parsed, "replace") },
+        { label: "Abbrechen", className: "btn-ghost" }
       ]
     });
   }
@@ -610,22 +1291,38 @@
     if (!file) return;
     try {
       const text = await file.text();
-      const incoming = parseBackupPayload(text);
-      askImportMode(incoming);
+      askImportMode(parseBackupPayload(text));
     } catch (err) {
-      const message =
-        err && err.message === "no-valid-recipes"
-          ? "In der Datei wurden keine gültigen Rezepte gefunden. Ein Rezept braucht mindestens einen Titel."
-          : "Die Datei ist kein gültiges Backup. Bitte wähle eine JSON-Datei, die von dieser App exportiert wurde.";
+      let message = "Die Datei ist kein gültiges Backup. Bitte wähle eine JSON-Datei, die von dieser App exportiert wurde.";
+      if (err && err.message === "no-valid-recipes") {
+        message = "In der Datei wurden keine gültigen Rezepte gefunden. Ein Rezept braucht mindestens einen Titel.";
+      } else if (err && err.message === "too-new") {
+        message = "Diese Datei stammt aus einer neueren Version der App und kann hier nicht gelesen werden.";
+      }
       openDialog({
         title: "Import nicht möglich",
         text: message,
-        actions: [{ label: "Schliessen", className: "btn-primary", onClick: () => {} }]
+        actions: [{ label: "Schliessen", className: "btn-primary" }]
       });
     }
   }
 
-  /* ---------- events ---------- */
+  /* ---------- Rendern ---------- */
+
+  function render() {
+    renderToken += 1;
+    closeDialog();
+    const route = parseRoute();
+    if (route.name === "list") renderList();
+    else if (route.name === "detail") renderDetail(route.id);
+    else if (route.name === "form") renderForm(route.id);
+    else if (route.name === "backup") renderBackup();
+    else if (route.name === "einkauf") renderEinkauf();
+    else renderList();
+    window.scrollTo(0, 0);
+  }
+
+  /* ---------- Ereignisse ---------- */
 
   document.addEventListener("click", (event) => {
     const goBtn = event.target.closest("[data-go]");
@@ -635,17 +1332,70 @@
       return;
     }
 
-    const link = event.target.closest("[data-link]");
-    if (link && link.getAttribute("href")) {
-      // let hash navigation work normally
-      return;
-    }
-
     const del = event.target.closest("[data-delete]");
     if (del) {
       event.preventDefault();
       confirmDelete(del.getAttribute("data-delete"));
       return;
+    }
+
+    const actionEl = event.target.closest("[data-action]");
+    if (actionEl && !actionEl.disabled) {
+      const action = actionEl.getAttribute("data-action");
+      const dataId = actionEl.getAttribute("data-id");
+      switch (action) {
+        case "servings-minus":
+          viewServings.value = Math.max(1, viewServings.value - 1);
+          updateServingsView();
+          return;
+        case "servings-plus":
+          viewServings.value = Math.min(99, viewServings.value + 1);
+          updateServingsView();
+          return;
+        case "servings-reset": {
+          const r = getRecipe(viewServings.id);
+          if (r) viewServings.value = r.servings;
+          updateServingsView();
+          return;
+        }
+        case "note-delete":
+          confirmDeleteNote(actionEl.getAttribute("data-note-id"));
+          return;
+        case "photo-add": {
+          const input = document.getElementById("photo-input");
+          if (input) {
+            input.value = "";
+            input.click();
+          }
+          return;
+        }
+        case "photo-open":
+          openPhotoViewer(actionEl.getAttribute("data-photo-id"));
+          return;
+        case "pick-toggle":
+          pickToggle(dataId);
+          return;
+        case "pick-minus":
+          pickChange(dataId, -1);
+          return;
+        case "pick-plus":
+          pickChange(dataId, 1);
+          return;
+        case "shop-toggle":
+          shopToggle(actionEl.getAttribute("data-key"));
+          return;
+        case "shop-category":
+          chooseCategory(actionEl.getAttribute("data-stem"), actionEl.getAttribute("data-name"));
+          return;
+        case "shop-reset":
+          updateEinkauf((e) => {
+            e.checked = {};
+          });
+          refreshEinkauf(false);
+          return;
+        default:
+          return;
+      }
     }
 
     if (event.target.id === "btn-export") {
@@ -664,8 +1414,9 @@
 
   document.addEventListener("change", (event) => {
     if (event.target.id === "import-file") {
-      const file = event.target.files && event.target.files[0];
-      onImportFile(file);
+      onImportFile(event.target.files && event.target.files[0]);
+    } else if (event.target.id === "photo-input") {
+      addPhotos(Array.from(event.target.files || []));
     }
   });
 
@@ -673,18 +1424,19 @@
     if (event.target.id === "recipe-form") {
       event.preventDefault();
       onSubmitRecipe(event.target);
+    } else if (event.target.id === "note-form") {
+      event.preventDefault();
+      addNote(event.target);
     }
   });
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && dialogRoot.innerHTML) {
-      closeDialog();
-    }
+    if (event.key === "Escape" && dialogRoot.innerHTML) closeDialog();
   });
 
   window.addEventListener("hashchange", render);
 
-  /* ---------- boot ---------- */
+  /* ---------- Start ---------- */
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
