@@ -40,6 +40,7 @@
 
 **Online-Sync und KI-Anbindung (neu, lokal gebaut und getestet, noch nicht online)**
 - Auf der Seite «Backup & Sync» gibt es den Bereich «Online-Sync»: Server-Adresse und geheimen Schlüssel einmal eintragen, «Speichern und verbinden». Die App prüft die Verbindung zuerst; ein falscher Schlüssel wird nicht gespeichert.
+- Noch einfacher am Handy: einen Einrichtungs-Link (oder QR-Code) öffnen. Die App trägt Adresse und Schlüssel ein, prüft die Verbindung, speichert und entfernt den Schlüssel danach wieder aus der Adresszeile.
 - Danach gleicht die App automatisch ab: beim Öffnen, kurz nach jedem Speichern/Löschen, wenn das Handy wieder online ist und wenn man zur App zurückwechselt. Dazu der Knopf «Jetzt synchronisieren» und eine Statuszeile (grün = synchronisiert mit Uhrzeit, rot = was nicht geklappt hat).
 - Rezepte, die Grok Bot oder ChatGPT hinzufügen oder ändern, erscheinen nach dem Abgleich in der App (kurze Meldung, z. B. «Online-Sync: 1 neues Rezept»).
 - «Online-Sync ausschalten» hört nur auf abzugleichen; alle Rezepte bleiben im Browser und auf dem Server.

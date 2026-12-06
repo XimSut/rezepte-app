@@ -1,4 +1,4 @@
-const CACHE = "rezepte-shell-v5";
+const CACHE = "rezepte-shell-v6";
 const ASSETS = [
   "./",
   "./index.html",

@@ -1922,7 +1922,79 @@
     if (event.key === "Escape" && dialogRoot.innerHTML) closeDialog();
   });
 
-  window.addEventListener("hashchange", render);
+  // Einmal-Link #sync-setup=<base64 von {url,key}>: Einstellungen ausfüllen, verbinden, Schlüssel aus der Adresse entfernen.
+  function consumeSyncSetupHash() {
+    const raw = location.hash || "";
+    const m = /^#\/?sync-setup=(.+)$/.exec(raw);
+    if (!m) return null;
+    // Zuerst die Adresse bereinigen, damit der Schlüssel nicht in der Verlaufsliste bleibt.
+    history.replaceState(null, "", location.pathname + location.search + "#/backup");
+    try {
+      let b64 = decodeURIComponent(m[1]).replace(/-/g, "+").replace(/_/g, "/");
+      while (b64.length % 4) b64 += "=";
+      const data = JSON.parse(atob(b64));
+      if (!data || typeof data !== "object") throw new Error("shape");
+      const url = cleanServerUrl(data.url);
+      const secret = String(data.key != null ? data.key : data.secret || "").trim();
+      if (!url) return { error: "Im Einrichtungs-Link fehlt eine gültige Server-Adresse." };
+      if (secret.length < 20) return { error: "Im Einrichtungs-Link fehlt der geheime Schlüssel oder er ist unvollständig." };
+      return { url, secret };
+    } catch (err) {
+      return { error: "Der Einrichtungs-Link ist ungültig oder unvollständig." };
+    }
+  }
+
+  async function applySyncSetup(setup) {
+    if (!setup) return;
+    if (setup.error) {
+      const el = document.getElementById("sync-status");
+      if (el) {
+        el.className = "sync-status is-error";
+        el.textContent = setup.error;
+      }
+      showToast(setup.error);
+      return;
+    }
+    const old = loadSyncCfg();
+    const cfg = {
+      url: setup.url,
+      secret: setup.secret,
+      lastSync: "",
+      lastError: "",
+      deleted: old && old.url === setup.url ? old.deleted : (old ? old.deleted : {})
+    };
+    const el = document.getElementById("sync-status");
+    if (el) {
+      el.className = "sync-status is-busy";
+      el.textContent = "Verbinde …";
+    }
+    const btn = document.getElementById("btn-sync-now");
+    if (btn) btn.disabled = true;
+    try {
+      await syncFetch(cfg, "/api/status", { method: "GET" });
+    } catch (err) {
+      const message = err && err.message ? err.message : "Verbinden hat nicht geklappt.";
+      if (el) {
+        el.className = "sync-status is-error";
+        el.textContent = message;
+      }
+      if (btn) btn.disabled = false;
+      showToast(message);
+      return;
+    }
+    saveSyncCfg(cfg);
+    render();
+    const res = await syncNow({ silent: true });
+    if (res && res.ok && !res.changed) showToast("Verbunden. Alles synchronisiert.");
+  }
+
+  function onHashChange() {
+    const setup = consumeSyncSetupHash();
+    render();
+    if (setup) applySyncSetup(setup);
+  }
+
+  window.addEventListener("hashchange", onHashChange);
 
   /* ---------- Start ---------- */
 
@@ -1934,10 +2006,12 @@
     });
   }
 
+  const initialSetup = consumeSyncSetupHash();
   render();
 
-  // Online-Sync: beim Start, wenn das Gerät wieder online ist und wenn die App wieder sichtbar wird
-  if (loadSyncCfg()) syncNow({ silent: true });
+  // Online-Sync: beim Start (oder über den Einrichtungs-Link), wenn das Gerät wieder online ist und wenn die App wieder sichtbar wird
+  if (initialSetup) applySyncSetup(initialSetup);
+  else if (loadSyncCfg()) syncNow({ silent: true });
   window.addEventListener("online", () => scheduleSync(500));
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && Date.now() - syncState.lastAttempt > 20000) scheduleSync(300);
