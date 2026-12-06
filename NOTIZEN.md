@@ -42,10 +42,16 @@
 - Keine Frameworks, kein Build-Schritt, keine externen Quellen, keine laufenden Kosten.
 - Dateien: `index.html`, `styles.css`, `lib.js` (Rechenlogik, Abteilungen), `app.js` (Oberfläche und Speicher), `sw.js` (Offline), `manifest.json`.
 - Tests liegen ausserhalb der App in `/workspace/rezepte-tests` (`unit.mjs` für die Rechenlogik, `e2e.mjs` für den Browser-Test). Screenshots in `/workspace/rezepte-app-screens`.
-- **Noch nicht online.** Die Anbindung an Grok Bot / ChatGPT (MCP) wird verschoben, bis die App online gehostet ist.
+- **Hosting:** Die App ist kostenlos online über GitHub Pages, öffentliches Repository (nur der Programm-Code, keine Rezepte).
+  - Adresse: https://ximsut.github.io/rezepte-app/
+  - Repository: https://github.com/XimSut/rezepte-app
+  - GitHub Pages liefert den Ordner von Zweig `main` aus (Wurzelverzeichnis).
+  - **Aktualisieren:** Änderungen committen und `git push` auf `main`. GitHub Pages baut die Seite automatisch neu; nach einer oder zwei Minuten ist die neue Version unter der gleichen Adresse sichtbar.
+  - Rezepte, Notizen, Fotos und die Einkaufsliste bleiben weiterhin nur im jeweiligen Browser. Auf einem neuen Gerät oder in einem anderen Browser startet die App leer — Backup-Datei mitnehmen und importieren. Ein Wechsel des Browsers auf demselben Handy zählt auch als «anderes Gerät».
 
 ## Offene Fragen
 
-- Soll die App online erreichbar sein, damit du sie am Handy öffnen kannst? (kostenlos z. B. über GitHub Pages oder Netlify; die Anmeldung machst du selbst.) Danach kann man über die MCP-Anbindung nachdenken.
+- Möchtest du die Seite auf dem Handy-Startbildschirm ablegen? (Im Browser-Menü «Zum Startbildschirm» bzw. «Add to Home Screen». Dann öffnet sie sich wie eine App.)
+- Soll als Nächstes die Anbindung an Grok Bot / ChatGPT kommen, damit du Rezepte aus einem Chat übernehmen kannst?
 - Sind die Abteilungen im Einkauf so richtig, oder fehlt dir eine Zutat in der Stichwortliste?
 - Soll die Einkaufsliste später auch teilbar oder druckbar sein?
