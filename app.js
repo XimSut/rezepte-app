@@ -135,7 +135,9 @@
     return {
       selection: cleanMap(e.selection, (v) => Number(v) >= 1 && Number(v) <= 99),
       checked: cleanMap(e.checked, (v) => v === true),
-      overrides: cleanMap(e.overrides, (v) => Lib.CATEGORIES.includes(v))
+      overrides: cleanMap(e.overrides, (v) => Lib.CATEGORIES.includes(v)),
+      // «Habe ich schon»: Menge in Basiseinheit (g, ml, Stück ...) pro Zutat; ältere Daten haben das Feld nicht
+      have: cleanMap(e.have, (v) => typeof v === "number" && isFinite(v) && v > 0 && v < 1e9)
     };
   }
 
@@ -1281,8 +1283,18 @@
     for (const id of Object.keys(store.einkauf.selection)) {
       if (known.has(id)) selection[id] = store.einkauf.selection[id];
     }
-    const groups = Lib.buildShoppingList(recipes, selection, store.einkauf.overrides);
-    return { recipes, selection, groups, checked: store.einkauf.checked, overrides: store.einkauf.overrides };
+    const built = Lib.buildShoppingList(recipes, selection, store.einkauf.overrides);
+    const applied = Lib.applyHave(built, store.einkauf.have);
+    return {
+      recipes,
+      selection,
+      groups: applied.groups,
+      home: applied.home,
+      items: applied.items,
+      checked: store.einkauf.checked,
+      overrides: store.einkauf.overrides,
+      have: store.einkauf.have
+    };
   }
 
   function selectionHtml(state) {
@@ -1322,14 +1334,67 @@
     );
   }
 
+  function shopItemHtml(it, state) {
+    const isDone = Boolean(state.checked[it.key]);
+    return (
+      '<li class="shop-item' + (isDone ? " is-done" : "") + (it.reduced ? " is-reduced" : "") + '" data-key="' + escapeHtml(it.key) + '">' +
+        '<button type="button" class="shop-check" data-action="shop-toggle" data-key="' + escapeHtml(it.key) + '" role="checkbox" aria-checked="' + isDone + '" aria-label="Abhaken: ' + escapeHtml(it.name) + '">' +
+          '<span class="box" aria-hidden="true"></span>' +
+        "</button>" +
+        '<button type="button" class="shop-open" data-action="shop-have" data-key="' + escapeHtml(it.key) + '" aria-label="Menge ändern: ' + escapeHtml(it.name) + '">' +
+          '<span class="shop-text">' +
+            (it.text ? '<span class="shop-qty">' + (it.reduced ? "noch " : "") + escapeHtml(it.text) + "</span> " : "") +
+            '<span class="shop-name">' + escapeHtml(it.name) + "</span>" +
+            (it.reduced ? ' <span class="shop-total">von ' + escapeHtml(it.totalText) + "</span>" : "") +
+          "</span>" +
+        "</button>" +
+        '<button type="button" class="shop-move" data-action="shop-category" data-stem="' + escapeHtml(it.stem) + '" data-name="' + escapeHtml(it.name) + '" aria-label="Abteilung ändern für ' + escapeHtml(it.name) + '" title="Abteilung ändern">' + iconMove() + "</button>" +
+      "</li>"
+    );
+  }
+
+  function shopHomeHtml(state) {
+    if (!state.home.length) return "";
+    return (
+      '<section class="shop-group shop-home" id="shop-home" data-category="Schon zuhause">' +
+        "<h3>Schon zuhause</h3>" +
+        '<ul class="shop-items">' +
+        state.home
+          .map(
+            (it) =>
+              '<li class="shop-item shop-home-item" data-key="' + escapeHtml(it.key) + '">' +
+                '<span class="shop-open shop-home-text"><span class="shop-text">' +
+                  (it.totalText ? '<span class="shop-qty">' + escapeHtml(it.totalText) + "</span> " : "") +
+                  '<span class="shop-name">' + escapeHtml(it.name) + "</span>" +
+                  (it.haveText && it.dim !== "none" ? ' <span class="shop-total">du hast ' + escapeHtml(it.haveText) + "</span>" : "") +
+                "</span></span>" +
+                '<button type="button" class="btn btn-ghost btn-small shop-back" data-action="home-back" data-key="' + escapeHtml(it.key) + '" aria-label="Zurück auf die Liste: ' + escapeHtml(it.name) + '">Zurück auf die Liste</button>' +
+              "</li>"
+          )
+          .join("") +
+        "</ul>" +
+      "</section>"
+    );
+  }
+
   function shoppingListHtml(state) {
     const selectedCount = Object.keys(state.selection).length;
     if (!state.recipes.length) return "";
+    const hasAnyState = selectedCount > 0 || Object.keys(state.checked).length > 0 || Object.keys(state.have).length > 0;
+    const newListBtn = hasAnyState
+      ? '<button type="button" class="btn btn-ghost btn-small" data-action="shop-new">Neue Einkaufsliste</button>'
+      : "";
     if (!selectedCount) {
-      return '<p class="muted shop-hint" id="shop-empty">Wähle oben ein oder mehrere Gerichte aus. Dann erscheint hier deine Einkaufsliste.</p>';
+      return (
+        (newListBtn ? '<div class="shop-head shop-head-end">' + newListBtn + "</div>" : "") +
+        '<p class="muted shop-hint" id="shop-empty">Wähle oben ein oder mehrere Gerichte aus. Dann erscheint hier deine Einkaufsliste.</p>'
+      );
     }
-    if (!state.groups.length) {
-      return '<p class="muted shop-hint" id="shop-empty">In den gewählten Gerichten stehen keine Zutaten.</p>';
+    if (!state.items.length) {
+      return (
+        '<div class="shop-head shop-head-end">' + newListBtn + "</div>" +
+        '<p class="muted shop-hint" id="shop-empty">In den gewählten Gerichten stehen keine Zutaten.</p>'
+      );
     }
     let total = 0;
     let done = 0;
@@ -1345,34 +1410,23 @@
           '<section class="shop-group" data-category="' + escapeHtml(g.category) + '">' +
             "<h3>" + escapeHtml(g.category) + "</h3>" +
             '<ul class="shop-items">' +
-            g.items
-              .map((it) => {
-                const isDone = Boolean(state.checked[it.key]);
-                return (
-                  '<li class="shop-item' + (isDone ? " is-done" : "") + '">' +
-                    '<button type="button" class="shop-check" data-action="shop-toggle" data-key="' + escapeHtml(it.key) + '" role="checkbox" aria-checked="' + isDone + '">' +
-                      '<span class="box" aria-hidden="true"></span>' +
-                      '<span class="shop-text">' +
-                        (it.text ? '<span class="shop-qty">' + escapeHtml(it.text) + "</span> " : "") +
-                        '<span class="shop-name">' + escapeHtml(it.name) + "</span>" +
-                      "</span>" +
-                    "</button>" +
-                    '<button type="button" class="shop-move" data-action="shop-category" data-stem="' + escapeHtml(it.stem) + '" data-name="' + escapeHtml(it.name) + '" aria-label="Abteilung ändern für ' + escapeHtml(it.name) + '" title="Abteilung ändern">' + iconMove() + "</button>" +
-                  "</li>"
-                );
-              })
-              .join("") +
+            g.items.map((it) => shopItemHtml(it, state)).join("") +
             "</ul>" +
           "</section>"
       )
       .join("");
+    const homeCount = state.home.length;
     return (
       '<div class="shop-head">' +
-        '<p class="lede" id="shop-count">' + total + (total === 1 ? " Artikel" : " Artikel") + (done ? " · " + done + " erledigt" : "") + "</p>" +
-        (done ? '<button type="button" class="btn btn-ghost btn-small" data-action="shop-reset">Haken entfernen</button>' : "") +
+        '<p class="lede" id="shop-count">' + total + " Artikel" + (done ? " · " + done + " erledigt" : "") + (homeCount ? " · " + homeCount + " schon zuhause" : "") + "</p>" +
+        '<div class="shop-head-actions">' +
+          (done ? '<button type="button" class="btn btn-ghost btn-small" data-action="shop-reset">Haken entfernen</button>' : "") +
+          newListBtn +
+        "</div>" +
       "</div>" +
       groups +
-      '<p class="hint shop-tip">Tipp: Mit dem Pfeil-Symbol rechts verschiebst du eine Zutat in eine andere Abteilung. Das merke ich mir.</p>'
+      shopHomeHtml(state) +
+      '<p class="hint shop-tip">Tipp: Tippe auf eine Zutat, um einzutragen, wie viel du schon zuhause hast. Mit dem Pfeil-Symbol rechts verschiebst du sie in eine andere Abteilung. Das merke ich mir.</p>'
     );
   }
 
@@ -1464,6 +1518,153 @@
       title: "In welche Abteilung gehört «" + name + "»?",
       actions,
       wide: true
+    });
+  }
+
+  /* ---------- Einkauf: «Wie viel hast du schon?» ---------- */
+
+  let haveSheetKey = "";
+
+  function findShopItem(key) {
+    return shoppingState().items.find((it) => it.key === key) || null;
+  }
+
+  function closeHaveSheet() {
+    haveSheetKey = "";
+    closeDialog();
+  }
+
+  function openHaveSheet(key) {
+    const it = findShopItem(key);
+    if (!it) return;
+    haveSheetKey = key;
+    const hasAmount = it.dim !== "none";
+    const total = it.totalText;
+    let body;
+    if (hasAmount) {
+      const u = Lib.haveUnits(it);
+      const prefill = it.haveQty > 0 ? Lib.haveInUnit(it, it.haveQty, u.selected) : "";
+      const unitControl = u.options.length
+        ? '<select id="have-unit" class="have-unit" aria-label="Einheit">' +
+            u.options.map((o) => '<option value="' + escapeHtml(o) + '"' + (o === u.selected ? " selected" : "") + ">" + escapeHtml(o) + "</option>").join("") +
+          "</select>"
+        : '<span class="have-unit-text" id="have-unit-text">' + escapeHtml(u.selected) + "</span>";
+      body =
+        '<p class="hint have-need">Du brauchst insgesamt <strong>' + escapeHtml(total) + " " + escapeHtml(it.rawName) + "</strong>.</p>" +
+        '<div class="field">' +
+          '<label for="have-amount">Wie viel hast du schon?</label>' +
+          '<div class="have-row">' +
+            '<input id="have-amount" name="haveAmount" type="text" inputmode="decimal" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="z. B. 100" maxlength="12" value="' + escapeHtml(prefill) + '">' +
+            unitControl +
+          "</div>" +
+          '<div class="field-error" id="have-error" role="alert"></div>' +
+        "</div>";
+    } else {
+      body = '<p class="hint have-need">Bei dieser Zutat gibt es keine Menge. Hast du sie schon zuhause?</p>';
+    }
+    dialogRoot.innerHTML =
+      '<div class="dialog-backdrop" role="presentation">' +
+        '<form class="dialog-card have-sheet" id="have-form" role="dialog" aria-modal="true" aria-labelledby="have-title" novalidate>' +
+          '<h2 id="have-title">' + escapeHtml(it.rawName) + "</h2>" +
+          body +
+          '<div class="dialog-actions">' +
+            (hasAmount ? '<button type="submit" class="btn btn-primary" id="have-save">Speichern</button>' : "") +
+            '<button type="button" class="btn ' + (hasAmount ? "btn-ghost" : "btn-primary") + '" id="have-all" data-action="have-all">Habe ich alles</button>' +
+            (it.haveQty > 0 ? '<button type="button" class="btn btn-ghost" id="have-clear" data-action="have-clear">Zurücksetzen</button>' : "") +
+            '<button type="button" class="btn btn-quiet" id="have-cancel" data-action="have-cancel">Abbrechen</button>' +
+          "</div>" +
+        "</form>" +
+      "</div>";
+    const backdrop = dialogRoot.querySelector(".dialog-backdrop");
+    backdrop.addEventListener("click", (event) => {
+      if (event.target === backdrop) closeHaveSheet();
+    });
+    const input = document.getElementById("have-amount");
+    const first = input || document.getElementById("have-all");
+    if (first) {
+      first.focus();
+      if (input && input.value) input.select();
+    }
+  }
+
+  function setHave(key, base) {
+    updateEinkauf((e) => {
+      if (base > 0) e.have[key] = base;
+      else delete e.have[key];
+    });
+    refreshEinkauf(false);
+  }
+
+  function saveHaveSheet() {
+    const it = findShopItem(haveSheetKey);
+    if (!it) return closeHaveSheet();
+    const errorEl = document.getElementById("have-error");
+    const value = Lib.parseAmount(document.getElementById("have-amount").value);
+    if (value == null) {
+      errorEl.textContent = "Bitte gib eine Zahl ein, zum Beispiel 100 oder 1,5.";
+      document.getElementById("have-amount").focus();
+      return;
+    }
+    const unitEl = document.getElementById("have-unit");
+    const unitName = unitEl ? unitEl.value : "";
+    const base = Lib.haveToBase(it, value, unitName);
+    if (!(base < 1e9)) {
+      errorEl.textContent = "Diese Zahl ist zu gross.";
+      return;
+    }
+    const name = it.rawName;
+    closeHaveSheet();
+    setHave(it.key, base);
+    const after = findShopItem(it.key);
+    if (!(base > 0)) showToast("«" + name + "»: nichts mehr gemerkt.");
+    else if (after && after.atHome) showToast("«" + name + "» ist schon zuhause.");
+    else if (after) showToast("Gemerkt: noch " + after.text + " " + after.name + ".");
+  }
+
+  function haveAll() {
+    const it = findShopItem(haveSheetKey);
+    if (!it) return closeHaveSheet();
+    const name = it.rawName;
+    const base = it.dim === "none" ? 1 : Math.max(it.haveQty, Lib.needShown(it));
+    closeHaveSheet();
+    setHave(it.key, base);
+    showToast("«" + name + "» ist schon zuhause.");
+  }
+
+  function haveClear() {
+    const it = findShopItem(haveSheetKey);
+    closeHaveSheet();
+    if (!it) return;
+    setHave(it.key, 0);
+    showToast("«" + it.rawName + "»: wieder auf der Liste.");
+  }
+
+  function homeBack(key) {
+    const it = findShopItem(key);
+    setHave(key, 0);
+    if (it) showToast("«" + it.rawName + "» ist wieder auf der Liste.");
+  }
+
+  function confirmNewList() {
+    openDialog({
+      title: "Neue Einkaufsliste starten?",
+      text: "Die gewählten Gerichte, die Personenzahlen, alle Haken und alles, was du schon zuhause hast, werden geleert. Deine Rezepte bleiben unverändert.",
+      actions: [
+        { label: "Abbrechen", className: "btn-ghost" },
+        {
+          label: "Ja, neue Liste",
+          className: "btn-primary",
+          onClick: () => {
+            updateEinkauf((e) => {
+              e.selection = {};
+              e.checked = {};
+              e.have = {};
+            });
+            refreshEinkauf(true);
+            showToast("Neue Einkaufsliste ist bereit.");
+          }
+        }
+      ]
     });
   }
 
@@ -1708,6 +1909,7 @@
           Object.assign(store.einkauf.selection, parsed.einkauf.selection);
           Object.assign(store.einkauf.checked, parsed.einkauf.checked);
           Object.assign(store.einkauf.overrides, parsed.einkauf.overrides);
+          Object.assign(store.einkauf.have, parsed.einkauf.have);
         }
         if (!saveStore(store)) return;
         const parts = [];
@@ -1856,6 +2058,24 @@
         case "shop-category":
           chooseCategory(actionEl.getAttribute("data-stem"), actionEl.getAttribute("data-name"));
           return;
+        case "shop-have":
+          openHaveSheet(actionEl.getAttribute("data-key"));
+          return;
+        case "have-all":
+          haveAll();
+          return;
+        case "have-clear":
+          haveClear();
+          return;
+        case "have-cancel":
+          closeHaveSheet();
+          return;
+        case "home-back":
+          homeBack(actionEl.getAttribute("data-key"));
+          return;
+        case "shop-new":
+          confirmNewList();
+          return;
         case "shop-reset":
           updateEinkauf((e) => {
             e.checked = {};
@@ -1926,6 +2146,9 @@
     } else if (event.target.id === "sync-form") {
       event.preventDefault();
       onSubmitSync();
+    } else if (event.target.id === "have-form") {
+      event.preventDefault();
+      saveHaveSheet();
     } else if (event.target.id === "sync-setup-form") {
       event.preventDefault();
       onSubmitSetupLink();

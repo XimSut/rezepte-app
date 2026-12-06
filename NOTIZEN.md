@@ -33,6 +33,15 @@
 - Artikel abhaken (bleibt gespeichert), «Haken entfernen» setzt alles zurück. Auswahl und Personenzahlen bleiben gespeichert.
 - Am Computer stehen Auswahl und Liste nebeneinander.
 
+**Einkauf: «Wie viel hast du schon?» (neu)**
+- Auf eine Zutat in der Einkaufsliste tippen (auf den Text, nicht auf das Häkchen links) öffnet ein kleines Blatt: «Wie viel hast du schon?» mit Zahlenfeld. Bei g/kg und ml/dl/l gibt es eine Einheit zur Auswahl (vorgewählt die Einheit der Liste, Umrechnung wie beim Zusammenzählen), bei Stück, EL, TL usw. gilt dieselbe Einheit. Eingabe mit Komma oder Bruch (1,5 / ½) möglich.
+- «Speichern»: die Zeile zeigt gross «noch 100 g Butter» und klein daneben «von 200 g». Knöpfe im Blatt: «Speichern», «Habe ich alles», «Zurücksetzen» (nur wenn etwas gemerkt ist), «Abbrechen». 0 eingeben = nichts gemerkt.
+- «Habe ich alles» (oder Menge ≥ Bedarf): die Zeile wandert nach unten in den Abschnitt «Schon zuhause» (grün). Dort steht «du hast …» und der Knopf «Zurück auf die Liste» (macht es rückgängig). Zutaten ohne Menge («Salz nach Belieben») haben nur «Habe ich alles».
+- Die Liste rechnet weiter live mit, wenn Gerichte oder Personen ändern. Die gemerkten Mengen gelten pro Zutat (Schlüssel = Stammwort der Zutat + Einheiten-Gruppe, z. B. `butter|mass`) und werden vom neuen Gesamtbedarf abgezogen. Wächst der Bedarf, steigt «noch …» entsprechend; ist die Menge ≥ Bedarf, steht die Zutat unter «Schon zuhause». «Habe ich alles» merkt sich die angezeigte Menge, nicht «alles für immer».
+- «Neue Einkaufsliste» (mit Rückfrage «Neue Einkaufsliste starten?» / «Ja, neue Liste»): leert Gerichte, Personenzahlen, Haken und alle gemerkten Mengen. Rezepte und die gemerkten Abteilungen bleiben.
+- Gespeichert im Einkaufs-Zustand (`einkauf.have`, Mengen in g, ml bzw. Stück). Alte Stände ohne dieses Feld funktionieren unverändert. Export/Import nimmt `have` mit (wie die Einkaufs-Einstellungen); beim Hinzufügen-Import werden Werte pro Zutat überschrieben. Wird nicht per Online-Sync abgeglichen (wie die restliche Einkaufsliste).
+- Rechenlogik in `lib.js` (`applyHave`, `needShown`, `parseAmount`, `haveToBase` …), Tests in `/workspace/rezepte-tests/unit.mjs` (Rechnung) und `have-e2e.mjs` (Browser). Der Server-Ordner hat eine eigene Kopie von `lib.js`; die Änderung ist nur ergänzend (zusätzliche Felder), der Server muss deshalb nicht neu veröffentlicht werden.
+
 **Backup**
 - Export: eine JSON-Datei mit Rezepten, Quellen-Link, Notizen, Fotos (als Base64) und den Einkaufs-Einstellungen. Dateiname mit Datum.
 - Import: «zu den bisherigen hinzufügen» oder «alle ersetzen». Ungültige Dateien werden mit klarer Meldung abgelehnt.

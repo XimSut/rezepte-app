@@ -1148,6 +1148,115 @@ a:hover {
   opacity: 0.7;
 }
 
+.shop-item .shop-check {
+  flex: 0 0 auto;
+  width: auto;
+  padding-right: 4px;
+}
+
+.shop-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  padding: 6px 8px 6px 6px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 12px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.shop-open:hover {
+  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+}
+
+.shop-total {
+  display: inline-block;
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.shop-item.is-reduced .shop-qty {
+  color: var(--accent-hover);
+}
+
+.shop-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.shop-head-end {
+  justify-content: flex-end;
+}
+
+.shop-home h3 {
+  background: #e3efdf;
+  color: #2f5a27;
+}
+
+.shop-home-text {
+  cursor: default;
+  padding-left: 16px;
+}
+
+.shop-home-text:hover {
+  background: none;
+}
+
+.shop-home-item .shop-text {
+  color: var(--ink-soft);
+}
+
+.shop-back {
+  flex: 0 0 auto;
+  margin: 0 8px;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+  max-width: 7.5rem;
+}
+
+.have-need {
+  margin-bottom: 14px;
+}
+
+.have-row {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.have-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.have-unit,
+.have-unit-text {
+  flex: 0 0 auto;
+  min-height: var(--tap);
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+  padding: 0 14px;
+  font: inherit;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+}
+
+.have-sheet .field {
+  margin-bottom: 14px;
+}
+
 .shop-move {
   flex: 0 0 auto;
   width: var(--tap);

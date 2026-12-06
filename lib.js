@@ -417,7 +417,11 @@
         name: e.dim === "pc" && e.qty != null ? adjustNoun(e.name, e.qty) : e.name,
         text: formatTotal(e),
         category,
-        auto: categorize(e.name)
+        auto: categorize(e.name),
+        rawName: e.name,
+        dim: e.dim,
+        qty: e.qty,
+        unitDef: e.unit
       };
       if (!groupsByCat.has(category)) groupsByCat.set(category, []);
       groupsByCat.get(category).push(item);
@@ -431,6 +435,127 @@
       }
     }
     return groups;
+  }
+
+  /* ---------- «Habe ich schon» (Mengen, die schon zuhause sind) ---------- */
+  // have: { schlüssel: Menge } mit dem Schlüssel «stamm|gruppe» einer Einkaufszeile.
+  // Mengen in Basiseinheit: g (Gewicht), ml (Volumen), sonst Anzahl der jeweiligen Einheit.
+  // Bei Zutaten ohne Menge steht 1 für «habe ich».
+
+  function roundCount(v) {
+    if (!(v > 0)) return 0;
+    if (v >= 10) return Math.round(v);
+    if (v >= 4) return Math.max(0.5, roundStep(v, 0.5));
+    const frac = v - Math.floor(v);
+    if (Math.abs(frac - 1 / 3) < 0.04) return Math.floor(v) + 1 / 3;
+    if (Math.abs(frac - 2 / 3) < 0.04) return Math.floor(v) + 2 / 3;
+    return Math.max(0.25, roundStep(v, 0.25));
+  }
+
+  // Die Menge, so wie sie in der Liste gerundet angezeigt wird (in Basiseinheit)
+  function needShown(item) {
+    if (item.dim === "none" || item.qty == null) return 0;
+    let v;
+    if (item.dim === "mass" || item.dim === "vol") {
+      switch (metricUnitFor(item.dim, item.qty)) {
+        case "g": v = roundMassG(item.qty); break;
+        case "kg": v = Math.max(0.05, roundStep(item.qty / 1000, 0.05)) * 1000; break;
+        case "ml": v = Math.max(5, roundStep(item.qty, 5)); break;
+        case "dl": v = roundDl(item.qty / 100) * 100; break;
+        default: v = Math.max(0.05, roundStep(item.qty / 1000, 0.05)) * 1000; // l
+      }
+    } else {
+      v = roundCount(item.qty);
+    }
+    return Math.round(v * 1e6) / 1e6;
+  }
+
+  function unitFactor(name) {
+    const def = UNIT_BY_NAME.get(String(name || "").toLowerCase());
+    return def ? def.f : 1;
+  }
+
+  // Zahl aus einem Eingabefeld lesen: «100», «1,5», «½», «1 1/2». Sonst null.
+  function parseAmount(text) {
+    const s = String(text == null ? "" : text).trim();
+    if (!s) return null;
+    const n = readNumber(s);
+    if (!n || n.len !== s.length || !(n.value >= 0) || !isFinite(n.value)) return null;
+    return n.value;
+  }
+
+  // Eingegebene Menge in einer Einheit (g, kg, ml, dl, l, Stück ...) -> Basiseinheit
+  function haveToBase(item, value, unitName) {
+    if (item.dim === "mass" || item.dim === "vol") return value * unitFactor(unitName);
+    return value;
+  }
+
+  // Basiseinheit -> Zahl in der gewählten Einheit, als Text mit Dezimalkomma
+  function haveInUnit(item, base, unitName) {
+    const v = item.dim === "mass" || item.dim === "vol" ? base / unitFactor(unitName) : base;
+    return fmtDec(v);
+  }
+
+  function formatAmount(item, base) {
+    if (item.dim === "none") return "";
+    if (item.dim === "mass" || item.dim === "vol") return formatMetric(item.dim, base);
+    const n = formatCount(base);
+    const def = item.unitDef;
+    return def ? n + " " + unitLabel(def, base) : n;
+  }
+
+  // Einheiten, die im Eingabefeld zur Wahl stehen, und die vorgewählte
+  function haveUnits(item) {
+    if (item.dim === "mass") return { options: ["g", "kg"], selected: metricUnitFor("mass", needShown(item)) };
+    if (item.dim === "vol") {
+      const shown = metricUnitFor("vol", needShown(item));
+      return { options: ["ml", "dl", "l"], selected: shown };
+    }
+    const def = item.unitDef;
+    return { options: [], selected: def ? def.canon : "Stück" };
+  }
+
+  /* groups: Ergebnis von buildShoppingList. Gibt zurück:
+     groups: noch zu kaufende Zeilen (mit reduzierter Menge), home: Zeilen, die schon zuhause sind,
+     items: alle Zeilen mit den Zusatzfeldern. Die Eingabe wird nicht verändert. */
+  function applyHave(groups, have) {
+    const open = [];
+    const home = [];
+    const all = [];
+    for (const g of groups) {
+      const items = [];
+      for (const src of g.items) {
+        const it = Object.assign({}, src);
+        const h = have && Number(have[it.key]) > 0 ? Number(have[it.key]) : 0;
+        it.haveQty = h;
+        it.totalText = src.text;
+        it.reduced = false;
+        it.atHome = false;
+        if (h > 0) {
+          if (it.dim === "none") {
+            it.atHome = true;
+          } else {
+            const need = needShown(it);
+            const rem = Math.round((need - h) * 1e6) / 1e6;
+            if (rem <= 1e-6) {
+              it.atHome = true;
+              it.haveText = formatAmount(it, h);
+            } else {
+              it.reduced = true;
+              it.remaining = rem;
+              it.text = formatAmount(it, rem);
+              it.haveText = formatAmount(it, h);
+              if (it.dim === "pc") it.name = adjustNoun(it.rawName, rem);
+            }
+          }
+        }
+        all.push(it);
+        if (it.atHome) home.push(it);
+        else items.push(it);
+      }
+      if (items.length) open.push({ category: g.category, items });
+    }
+    return { groups: open, home, items: all };
   }
 
   /* ---------- Rezepttext (von einer Webseite kopiert) aufteilen ---------- */
@@ -639,7 +764,8 @@
 
   const api = {
     CATEGORIES, parseLine, scaleLine, formatCount, formatMetric, categorize, stemOf,
-    extractItems, buildShoppingList, linesOf, cleanName, parseRecipeText
+    extractItems, buildShoppingList, linesOf, cleanName, parseRecipeText,
+    applyHave, needShown, parseAmount, haveToBase, haveInUnit, haveUnits, formatAmount
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RezepteLib = api;
