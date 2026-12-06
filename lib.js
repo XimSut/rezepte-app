@@ -433,9 +433,213 @@
     return groups;
   }
 
+  /* ---------- Rezepttext (von einer Webseite kopiert) aufteilen ---------- */
+
+  const RE_ENTITY = /&nbsp;|&amp;|&lt;|&gt;|&quot;|&#39;|&apos;/gi;
+  const ENTITY_MAP = { "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'", "&apos;": "'" };
+
+  function stripHtml(raw) {
+    return String(raw || "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|h[1-6]|tr|section|article|blockquote|figcaption)>/gi, "\n")
+      .replace(/<li[^>]*>/gi, "\n- ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(RE_ENTITY, (m) => ENTITY_MAP[m.toLowerCase()] || " ")
+      .replace(/\u00a0/g, " ");
+  }
+
+  function splitLines(raw) {
+    return stripHtml(raw)
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((l) => l.replace(/[ \t]+/g, " ").trim())
+      .filter(Boolean);
+  }
+
+  function stripPrefix(line) {
+    return String(line)
+      .replace(/^[\s>*•·●○◦▪▫–—\-]+/, "")
+      .replace(/^(schritt|step)\s*\d+\s*[:.)\-]?\s+/i, "")
+      .replace(/^\(?\d+[.)]\s+/, "")
+      .replace(/^\d+\s*[-–—:]\s+/, "")
+      .replace(/^\[\s?[x ]\s?\]\s+/i, "")
+      .trim();
+  }
+
+  const RE_ING_HEAD = /^(zutaten(?:liste)?(?:\s+für\b.*)?|du brauchst|was du brauchst|(?:die\s+)?einkaufsliste|ingredients?(?:\s+(?:for|to serve|serves)\b.*)?|you(?:'ll| will) need|what you(?:'ll| will) need)\s*:?\s*$/i;
+  const RE_STEP_HEAD = /^(zubereitung(?:sschritte)?|anleitung|so geht'?s|so geht es|so wird'?s gemacht|und so (?:wird'?s|wird es) gemacht|arbeitsschritte|zubereiten|steps?|instructions?|directions?|method|preparation|how to(?: make it| make| cook)?)\s*:?\s*$/i;
+  const RE_SERVINGS = [
+    /zutaten\s+für\s+(\d+)/i,
+    /(?:für|for)\s+(?:ca\.?\s+|circa\s+|etwa\s+)?(\d+)\s+(?:personen|portionen|people|servings?|portions?)\b/i,
+    /(\d+)\s+(?:personen|portionen|servings?|portions?)\b/i,
+    /(?:serves|servings?|yield|portionen|personen)\s*:?\s*(\d+)/i,
+    /ingredients?\s+(?:for|to serve)\s+(\d+)/i
+  ];
+  const RE_JUNK = /^(werbung|advertisement|advert|sponsored|anzeige|anzeigen|drucken|print(?:\s+recipe)?|teilen|share(?:\s+this)?|speichern|save(?:\s+recipe)?|pin it|pinterest|facebook|instagram|newsletter|mehr anzeigen|show more|weniger anzeigen|read more|weiterlesen|jump to recipe|zum rezept|zum inhaltsverzeichnis|startseite|home|video|rezeptvideo|bewerten|kommentare?|comments?|nährwerte?|kalorienangaben|schwierigkeit|difficulty|zubereitungszeit|arbeitszeit|backzeit|kochzeit|ruhezeit|gesamtzeit|prep(?:aration)? time|cook time|total time|author\b|rezept von\b|©.*|cookie(?:s|-hinweis)?|datenschutz|agb|impressum|imprint|all rights reserved)\s*:?\s*$/i;
+  const RE_JUNKISH = /^(?:★|☆|⭐|\d+(?:[.,]\d+)?\s*(?:von|\/|out of)\s*5(?:\s*sternen?)?|\d+\s*(?:bewertungen|votes?|ratings?|kommentare|comments)|\d+\s*(?:[-–]\s*\d+\s*)?(?:min(?:uten)?|std\.?|stunden|hours?|hrs?|kcal|kalorien)\b|zeit\s*:?\s*\d|(?:prep|cook|total|arbeits|zubereitungs|back|koch|ruhe|gesamt)zeit\b.*\d|pro portion\b.*(?:kcal|kalorien)|\d+\s*(?:likes?|aufrufe|views))\s*\.?$/i;
+  const RE_EN_ING = /^(?:a|an)\s+(?:pinch|handful|dash|clove|slice|can|bunch|splash)\b/i;
+
+  function headingKind(line) {
+    const s = stripPrefix(line);
+    if (RE_ING_HEAD.test(s)) return "ingredients";
+    if (RE_STEP_HEAD.test(s)) return "instructions";
+    return null;
+  }
+
+  function servingsOf(line) {
+    const s = stripPrefix(line);
+    for (const re of RE_SERVINGS) {
+      const m = re.exec(s);
+      if (m) {
+        const n = Number(m[1]);
+        if (n >= 1 && n <= 99) return n;
+      }
+    }
+    return null;
+  }
+
+  function isJunk(line) {
+    const s = stripPrefix(line);
+    if (!s) return true;
+    if (RE_JUNK.test(s) || RE_JUNKISH.test(s)) return true;
+    if (/^https?:\/\//i.test(s) && s.split(/\s+/).length === 1) return true;
+    return false;
+  }
+
+  function isIngredientLine(line) {
+    const s = stripPrefix(line);
+    if (!s) return false;
+    if (parseLine(s).qty != null) return true;
+    if (RE_EN_ING.test(s)) return true;
+    return false;
+  }
+
+  function looksLikeTitle(line) {
+    const s = stripPrefix(line);
+    if (!s || s.length > 80) return false;
+    if (isIngredientLine(s) || headingKind(s) || servingsOf(s) != null || isJunk(s)) return false;
+    if (/[.!?]{1} /.test(s)) return false;
+    return true;
+  }
+
+  function cleanTitle(line) {
+    let s = stripPrefix(line);
+    s = s.replace(/^(rezept|recipe)\s*[:\-–—]\s*/i, "");
+    s = s.replace(/\s+[\-|–—|]\s+(betty bossi|swissmilk|fooby|migusto|allrecipes|bbc good food).*$/i, "");
+    s = s.replace(/\s+/g, " ").trim();
+    if (s.length > 200) s = s.slice(0, 200).trim();
+    return s;
+  }
+
+  function parseRecipeText(raw) {
+    const original = String(raw || "").trim();
+    const empty = { title: "", servings: null, ingredients: "", instructions: "", weak: true };
+    if (!original) return empty;
+
+    const lines = splitLines(original);
+    const kept = [];
+    let servings = null;
+    for (const line of lines) {
+      const n = servingsOf(line);
+      if (n != null && servings == null) servings = n;
+      if (isJunk(line)) continue;
+      const kind = headingKind(line);
+      if (n != null && !kind && !isIngredientLine(line) && stripPrefix(line).length < 40) continue;
+      kept.push(line);
+    }
+
+    let title = "";
+    const firstHead = kept.findIndex((l) => headingKind(l));
+    const search = firstHead === -1 ? kept : kept.slice(0, firstHead);
+    for (const line of search) {
+      if (looksLikeTitle(line)) {
+        title = cleanTitle(line);
+        break;
+      }
+    }
+
+    const used = new Set();
+    if (title) {
+      const idx = kept.findIndex((l) => cleanTitle(l) === title || stripPrefix(l) === title);
+      if (idx !== -1) used.add(idx);
+    }
+
+    let ingStart = -1;
+    let stepStart = -1;
+    for (let i = 0; i < kept.length; i++) {
+      const k = headingKind(kept[i]);
+      if (k === "ingredients" && ingStart === -1) ingStart = i;
+      if (k === "instructions" && stepStart === -1) stepStart = i;
+    }
+
+    const ingredients = [];
+    const instructions = [];
+
+    function takeRange(from, to, into, mode) {
+      for (let i = from; i < to; i++) {
+        if (used.has(i)) continue;
+        if (headingKind(kept[i])) continue;
+        const s = stripPrefix(kept[i]);
+        if (!s) continue;
+        if (mode === "ingredients") {
+          into.push(s);
+        } else if (mode === "instructions") {
+          into.push(s);
+        }
+      }
+    }
+
+    if (ingStart !== -1 || stepStart !== -1) {
+      const ends = [kept.length];
+      if (ingStart !== -1) ends.push(ingStart);
+      if (stepStart !== -1) ends.push(stepStart);
+      if (ingStart !== -1) {
+        const end = Math.min(...ends.filter((e) => e > ingStart));
+        takeRange(ingStart + 1, end, ingredients, "ingredients");
+      }
+      if (stepStart !== -1) {
+        const end = Math.min(...ends.filter((e) => e > stepStart));
+        takeRange(stepStart + 1, end, instructions, "instructions");
+      }
+      // Text vor der ersten Überschrift, der wie Zutaten aussieht (falls keine Zutaten-Überschrift da war)
+      if (ingStart === -1) {
+        const pre = stepStart === -1 ? kept.length : stepStart;
+        for (let i = 0; i < pre; i++) {
+          if (used.has(i) || headingKind(kept[i])) continue;
+          if (isIngredientLine(kept[i])) ingredients.push(stripPrefix(kept[i]));
+        }
+      }
+    } else {
+      // Ohne Überschriften: Mengen-/Listenblock, danach Schritte
+      let i = 0;
+      while (i < kept.length && used.has(i)) i++;
+      // eventuelle Einleitung überspringen
+      while (i < kept.length && !isIngredientLine(kept[i]) && !/^\d+[.)]/.test(kept[i]) && !/^(schritt|step)\s*\d+/i.test(kept[i])) {
+        i++;
+      }
+      while (i < kept.length && (isIngredientLine(kept[i]) || (/^[\-•*·–—]/.test(kept[i]) && !/^\d+[.)]/.test(kept[i])))) {
+        ingredients.push(stripPrefix(kept[i]));
+        i++;
+      }
+      while (i < kept.length) {
+        if (!used.has(i) && !headingKind(kept[i])) instructions.push(stripPrefix(kept[i]));
+        i++;
+      }
+    }
+
+    const weak = !title || (ingredients.length < 2 && instructions.length < 2);
+    return {
+      title,
+      servings,
+      ingredients: ingredients.join("\n"),
+      instructions: instructions.join("\n"),
+      weak
+    };
+  }
+
   const api = {
     CATEGORIES, parseLine, scaleLine, formatCount, formatMetric, categorize, stemOf,
-    extractItems, buildShoppingList, linesOf, cleanName
+    extractItems, buildShoppingList, linesOf, cleanName, parseRecipeText
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RezepteLib = api;

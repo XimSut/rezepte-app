@@ -17,6 +17,7 @@
   let toastTimer = 0;
   let renderToken = 0;
   let viewServings = { id: null, value: DEFAULT_SERVINGS };
+  let formDraft = null;
 
   /* ---------- Hilfsfunktionen ---------- */
 
@@ -70,6 +71,21 @@
     return n >= 1 && n <= 99 ? n : DEFAULT_SERVINGS;
   }
 
+  function cleanSourceUrl(value) {
+    let s = String(value == null ? "" : value).trim();
+    if (!s) return "";
+    if (/^(javascript|data|file|vbscript):/i.test(s)) return "";
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = "https://" + s;
+    try {
+      const u = new URL(s);
+      if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+      if (!u.hostname || !u.hostname.includes(".")) return "";
+      return u.href;
+    } catch (err) {
+      return "";
+    }
+  }
+
   /* ---------- Speicher (localStorage) ---------- */
 
   function cleanNotes(list) {
@@ -94,6 +110,7 @@
       instructions: String(r.instructions != null ? r.instructions : r.zubereitung != null ? r.zubereitung : ""),
       notes: cleanNotes(r.notes),
       photos: Array.isArray(r.photos) ? r.photos.filter((x) => typeof x === "string" && x) : [],
+      sourceUrl: cleanSourceUrl(r.sourceUrl),
       createdAt: typeof r.createdAt === "string" ? r.createdAt : nowIso(),
       updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : nowIso()
     };
@@ -307,6 +324,7 @@
     const parts = hash.split("/").filter(Boolean);
     if (parts.length === 0) return { name: "list" };
     if (parts[0] === "neu") return { name: "form", id: null };
+    if (parts[0] === "einfuegen") return { name: "paste" };
     if (parts[0] === "backup") return { name: "backup" };
     if (parts[0] === "einkauf") return { name: "einkauf" };
     if (parts[0] === "rezept" && parts[1]) return { name: "detail", id: decodeURIComponent(parts[1]) };
@@ -445,6 +463,7 @@
           "<h2>Noch keine Rezepte</h2>" +
           "<p>Leg dein erstes Rezept an — Titel, Zutaten und Zubereitung, fertig.</p>" +
           '<a class="btn btn-primary" href="#/neu" data-link>Neues Rezept</a>' +
+          '<a class="btn btn-ghost" href="#/einfuegen" data-link>Rezept einfügen</a>' +
         "</div>";
     } else {
       body =
@@ -476,7 +495,12 @@
                 ? '<p class="lede">' + recipes.length + (recipes.length === 1 ? " Rezept" : " Rezepte") + "</p>"
                 : "") +
             "</div>" +
-            (recipes.length ? '<a class="btn btn-primary btn-block" href="#/neu" data-link>Neues Rezept</a>' : "") +
+            (recipes.length
+              ? '<div class="head-actions">' +
+                  '<a class="btn btn-primary btn-block" href="#/neu" data-link>Neues Rezept</a>' +
+                  '<a class="btn btn-ghost btn-block" href="#/einfuegen" data-link>Rezept einfügen</a>' +
+                "</div>"
+              : "") +
           "</div>" +
           body +
         "</div>" +
@@ -585,6 +609,11 @@
       renderTopbar({ back: "#/", nav: true }) +
       '<main class="main has-tabbar"><div class="wrap" id="recipe-detail" data-recipe-id="' + escapeHtml(recipe.id) + '">' +
         '<h1 class="recipe-title">' + escapeHtml(recipe.title) + "</h1>" +
+        (recipe.sourceUrl
+          ? '<p class="source-line"><a class="source-link" id="source-link" href="' +
+            escapeHtml(recipe.sourceUrl) +
+            '" target="_blank" rel="noopener noreferrer">Original ansehen</a></p>'
+          : "") +
         '<div class="detail-actions">' +
           '<a class="btn btn-primary" href="#/bearbeiten/' + encodeURIComponent(recipe.id) + '" data-link>Bearbeiten</a>' +
           '<button type="button" class="btn btn-danger" data-delete="' + escapeHtml(recipe.id) + '">Löschen</button>' +
@@ -765,11 +794,14 @@
       return;
     }
     const isEdit = Boolean(existing);
+    const draft = !existing && formDraft ? formDraft : null;
+    const cancelTo = existing ? "#/rezept/" + encodeURIComponent(existing.id) : draft ? "#/einfuegen" : "#/";
 
     appEl.innerHTML =
-      renderTopbar({ back: existing ? "#/rezept/" + encodeURIComponent(existing.id) : "#/" }) +
+      renderTopbar({ back: cancelTo }) +
       '<main class="main"><div class="wrap">' +
         '<div class="page-head"><h1>' + (isEdit ? "Rezept bearbeiten" : "Neues Rezept") + "</h1></div>" +
+        (draft && draft.hint ? '<div class="parse-hint" id="parse-hint">' + escapeHtml(draft.hint) + "</div>" : "") +
         '<form class="form" id="recipe-form" novalidate>' +
           (existing ? '<input type="hidden" name="recipe-id" value="' + escapeHtml(existing.id) + '">' : "") +
           '<div class="field">' +
@@ -781,6 +813,12 @@
             '<label for="field-servings">Für wie viele Personen?</label>' +
             '<input id="field-servings" name="servings" type="number" inputmode="numeric" min="1" max="99" step="1" value="' + DEFAULT_SERVINGS + '">' +
             '<p class="hint">Die Mengen in den Zutaten gelten für diese Anzahl.</p>' +
+          "</div>" +
+          '<div class="field">' +
+            '<label for="field-source">Link zur Webseite (Quelle)</label>' +
+            '<input id="field-source" name="sourceUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://www.beispiel.ch/rezept" maxlength="500">' +
+            '<p class="hint">Optional. Wenn das Rezept von einer Webseite stammt, kannst du den Link hier merken.</p>' +
+            '<div class="field-error" id="source-error"></div>' +
           "</div>" +
           '<div class="field">' +
             '<label for="field-ingredients">Zutaten</label>' +
@@ -795,7 +833,7 @@
           '<div class="form-actions">' +
             '<button type="submit" class="btn btn-primary btn-block">Speichern</button>' +
             '<button type="button" class="btn btn-ghost btn-block" data-go="' +
-              (existing ? "#/rezept/" + encodeURIComponent(existing.id) : "#/") +
+              cancelTo +
             '">Abbrechen</button>' +
           "</div>" +
         "</form>" +
@@ -804,8 +842,15 @@
     if (existing) {
       document.getElementById("field-title").value = existing.title;
       document.getElementById("field-servings").value = existing.servings;
+      document.getElementById("field-source").value = existing.sourceUrl || "";
       document.getElementById("field-ingredients").value = existing.ingredients;
       document.getElementById("field-instructions").value = existing.instructions;
+    } else if (draft) {
+      document.getElementById("field-title").value = draft.title || "";
+      document.getElementById("field-servings").value = draft.servings || DEFAULT_SERVINGS;
+      document.getElementById("field-source").value = draft.sourceUrl || "";
+      document.getElementById("field-ingredients").value = draft.ingredients || "";
+      document.getElementById("field-instructions").value = draft.instructions || "";
     }
     document.getElementById("field-title").focus();
   }
@@ -821,12 +866,27 @@
     }
     if (errorEl) errorEl.textContent = "";
 
+    const sourceInput = document.getElementById("field-source");
+    const sourceRaw = String(sourceInput.value || "").trim();
+    const sourceError = document.getElementById("source-error");
+    let sourceUrl = "";
+    if (sourceRaw) {
+      sourceUrl = cleanSourceUrl(sourceRaw);
+      if (!sourceUrl) {
+        if (sourceError) sourceError.textContent = "Bitte gib einen gültigen Link ein, zum Beispiel https://www.beispiel.ch/rezept";
+        sourceInput.focus();
+        return;
+      }
+    }
+    if (sourceError) sourceError.textContent = "";
+
     const idInput = form.querySelector('input[name="recipe-id"]');
     const existing = idInput && idInput.value ? getRecipe(idInput.value) : null;
     const recipe = {
       id: existing ? existing.id : newId(),
       title,
       servings: cleanServings(document.getElementById("field-servings").value),
+      sourceUrl,
       ingredients: String(document.getElementById("field-ingredients").value || "").replace(/\r\n/g, "\n"),
       instructions: String(document.getElementById("field-instructions").value || "").replace(/\r\n/g, "\n"),
       notes: existing ? existing.notes : [],
@@ -835,6 +895,7 @@
       updatedAt: nowIso()
     };
     if (!upsertRecipe(recipe)) return;
+    formDraft = null;
     viewServings = { id: null, value: DEFAULT_SERVINGS };
     showToast("Rezept gespeichert.");
     go("#/rezept/" + encodeURIComponent(recipe.id));
@@ -1069,6 +1130,63 @@
 
   /* ---------- Ansicht: Backup ---------- */
 
+  function renderPaste() {
+    const previousUrl = formDraft && formDraft.sourceUrl ? formDraft.sourceUrl : "";
+    const previousText = formDraft && formDraft.raw ? formDraft.raw : "";
+    appEl.innerHTML =
+      renderTopbar({ back: "#/", nav: true }) +
+      '<main class="main has-tabbar"><div class="wrap">' +
+        '<div class="page-head"><h1>Rezept einfügen</h1></div>' +
+        '<p class="lede" style="margin-bottom:20px">Kopiere den Rezepttext von einer Webseite und füge ihn hier ein. Ich teile ihn in Titel, Personen, Zutaten und Zubereitung auf. Du kannst alles noch prüfen und anpassen, bevor etwas gespeichert wird. Selbst getippte Rezepte legst du weiterhin über «Neues Rezept» an.</p>' +
+        '<form class="form" id="paste-form" novalidate>' +
+          '<div class="field">' +
+            '<label for="paste-text">Text vom Rezept</label>' +
+            '<textarea id="paste-text" name="paste" rows="14" placeholder="Hier den kopierten Rezepttext einfügen …"></textarea>' +
+            '<div class="field-error" id="paste-error"></div>' +
+          "</div>" +
+          '<div class="field">' +
+            '<label for="paste-source">Link zur Webseite (optional)</label>' +
+            '<input id="paste-source" name="pasteSource" type="url" inputmode="url" autocomplete="off" placeholder="https://www.beispiel.ch/rezept" maxlength="500">' +
+          "</div>" +
+          '<div class="form-actions">' +
+            '<button type="submit" class="btn btn-primary btn-block" id="paste-submit">Weiter zum Bearbeiten</button>' +
+            '<button type="button" class="btn btn-ghost btn-block" data-go="#/">Abbrechen</button>' +
+          "</div>" +
+        "</form>" +
+      "</div></main>" +
+      renderTabbar();
+    document.getElementById("paste-text").value = previousText;
+    document.getElementById("paste-source").value = previousUrl;
+    document.getElementById("paste-text").focus();
+  }
+
+  function onSubmitPaste(form) {
+    const textInput = document.getElementById("paste-text");
+    const errorEl = document.getElementById("paste-error");
+    const raw = String(textInput.value || "").trim();
+    if (!raw) {
+      if (errorEl) errorEl.textContent = "Bitte füge zuerst den Rezepttext ein.";
+      textInput.focus();
+      return;
+    }
+    if (errorEl) errorEl.textContent = "";
+    const sourceRaw = String(document.getElementById("paste-source").value || "").trim();
+    const parsed = Lib.parseRecipeText(raw);
+    const hint = parsed.weak
+      ? "Ich konnte nur wenig erkennen. Bitte ergänze Titel, Zutaten und Zubereitung, bevor du speicherst."
+      : "Ich habe den Text so gut wie möglich aufgeteilt. Bitte prüfe die Felder und passe sie an, bevor du speicherst.";
+    formDraft = {
+      title: parsed.title,
+      servings: parsed.servings,
+      ingredients: parsed.ingredients,
+      instructions: parsed.instructions,
+      sourceUrl: sourceRaw,
+      raw,
+      hint
+    };
+    go("#/neu");
+  }
+
   function renderBackup() {
     appEl.innerHTML =
       renderTopbar({ back: "#/", nav: true }) +
@@ -1158,6 +1276,7 @@
         // nur gesetzt, wenn die Datei das Feld wirklich enthält (alte Backups haben es nicht)
         servings: entry.servings != null ? cleanServings(entry.servings) : undefined,
         notes: Array.isArray(entry.notes) ? cleanNotes(entry.notes) : undefined,
+        sourceUrl: entry.sourceUrl != null ? cleanSourceUrl(entry.sourceUrl) : undefined,
         photoData: undefined,
         createdAt: typeof entry.createdAt === "string" ? entry.createdAt : nowIso(),
         updatedAt: typeof entry.updatedAt === "string" ? entry.updatedAt : nowIso()
@@ -1230,6 +1349,7 @@
             instructions: inc.instructions,
             servings: inc.servings != null ? inc.servings : old ? old.servings : DEFAULT_SERVINGS,
             notes: inc.notes != null ? inc.notes : old ? old.notes : [],
+            sourceUrl: inc.sourceUrl != null && inc.sourceUrl !== "" ? inc.sourceUrl : old ? old.sourceUrl : "",
             photos: photoIds,
             createdAt: old ? old.createdAt : inc.createdAt,
             updatedAt: inc.updatedAt
@@ -1316,6 +1436,7 @@
     if (route.name === "list") renderList();
     else if (route.name === "detail") renderDetail(route.id);
     else if (route.name === "form") renderForm(route.id);
+    else if (route.name === "paste") renderPaste();
     else if (route.name === "backup") renderBackup();
     else if (route.name === "einkauf") renderEinkauf();
     else renderList();
@@ -1325,6 +1446,9 @@
   /* ---------- Ereignisse ---------- */
 
   document.addEventListener("click", (event) => {
+    const neuLink = event.target.closest('a[href="#/neu"]');
+    if (neuLink) formDraft = null;
+
     const goBtn = event.target.closest("[data-go]");
     if (goBtn) {
       event.preventDefault();
@@ -1424,6 +1548,9 @@
     if (event.target.id === "recipe-form") {
       event.preventDefault();
       onSubmitRecipe(event.target);
+    } else if (event.target.id === "paste-form") {
+      event.preventDefault();
+      onSubmitPaste(event.target);
     } else if (event.target.id === "note-form") {
       event.preventDefault();
       addNote(event.target);

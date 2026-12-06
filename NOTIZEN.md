@@ -5,8 +5,8 @@
 **Rezepte**
 - Rezeptliste (Titel, Personen, Anzahl Zutaten), freundlicher Hinweis, wenn noch nichts da ist.
 - Rezept anlegen, bearbeiten, löschen (Löschen erst nach Rückfrage, inkl. Notizen und Fotos).
-- Felder: Titel, Für wie viele Personen (Standard 4), Zutaten (eine pro Zeile), Zubereitung (ein Schritt pro Zeile, wird nummeriert).
-- Detailansicht, gut lesbar am Handy.
+- Felder: Titel, Für wie viele Personen (Standard 4), Link zur Webseite (Quelle, optional), Zutaten (eine pro Zeile), Zubereitung (ein Schritt pro Zeile, wird nummeriert).
+- Detailansicht, gut lesbar am Handy. Ist ein Quellen-Link hinterlegt, erscheint «Original ansehen» (öffnet in einem neuen Tab).
 
 **Portionen (neu)**
 - In der Detailansicht mit + und − die Personenzahl ändern, alle Mengen rechnen sich um. «Zurücksetzen» geht zurück auf die Original-Personenzahl.
@@ -19,7 +19,13 @@
 - Fotos aus Kamera oder Galerie hinzufügen, antippen = gross ansehen, dort löschen (mit Rückfrage).
 - Fotos werden im Browser verkleinert (längste Seite max. 1280 px, JPEG, Qualität 0.8).
 
-**Einkauf (neu)** — zweiter Reiter (Handy: Leiste unten, Computer: oben)
+**Rezept einfügen (neu)**
+- Neben «Neues Rezept» gibt es «Rezept einfügen»: einen grossen Textbereich, in den man den von einer Webseite kopierten Rezepttext einfügt, plus ein optionales Link-Feld.
+- Ein Parser teilt den Text in Titel, Personen (z. B. «Für 4 Personen», «4 Portionen», «Zutaten für 2»), Zutaten und Zubereitung auf. Erkennt deutsche und englische Überschriften (Zutaten, Zubereitung, Anleitung, So geht's, Ingredients, Instructions …), Mengen-Zeilen, nummerierte und mit Aufzählungszeichen versehene Schritte. Entfernt Spiegelstriche, Nummern und «Schritt 1». Wirft offensichtlichen Beitext weg (Werbung, Drucken, Bewertungen, leere Zeilen).
+- Das Ergebnis erscheint im normalen Bearbeiten-Formular, vorausgefüllt. Erst nach «Speichern» wird etwas abgelegt — nichts passiert automatisch. Wenn der Parser wenig erkennt, füllt er trotzdem aus, was geht, und zeigt einen freundlichen Hinweis.
+- Selbst getippte Rezepte funktionieren unverändert über «Neues Rezept».
+
+**Einkauf** — zweiter Reiter (Handy: Leiste unten, Computer: oben)
 - Gerichte antippen, Personenzahl pro Gericht einstellen. Daraus entsteht eine gemeinsame Einkaufsliste.
 - Gleiche Zutaten werden zusammengezählt, auch bei verschiedenen Einheiten (500 g + 1 kg = 1,5 kg; 0,5 l + 5 dl = 1 l).
 - Gruppiert nach Abteilung, in der Reihenfolge fürs Durchlaufen: Gemüse & Früchte, Brot & Backwaren, Fleisch & Fisch, Milchprodukte & Eier, Vorrat, Gewürze & Saucen, Tiefkühl, Getränke, Sonstiges.
@@ -28,9 +34,9 @@
 - Am Computer stehen Auswahl und Liste nebeneinander.
 
 **Backup**
-- Export: eine JSON-Datei mit Rezepten, Notizen, Fotos (als Base64) und den Einkaufs-Einstellungen. Dateiname mit Datum.
+- Export: eine JSON-Datei mit Rezepten, Quellen-Link, Notizen, Fotos (als Base64) und den Einkaufs-Einstellungen. Dateiname mit Datum.
 - Import: «zu den bisherigen hinzufügen» oder «alle ersetzen». Ungültige Dateien werden mit klarer Meldung abgelehnt.
-- Alte Backups aus der ersten Version laufen weiter (Personen = 4, keine Notizen/Fotos). Beim Hinzufügen bleiben vorhandene Notizen und Fotos eines Rezepts erhalten, wenn die alte Datei keine enthält.
+- Alte Backups laufen weiter (fehlende Felder bekommen Standardwerte). Beim Hinzufügen bleiben vorhandene Notizen, Fotos und der Quellen-Link eines Rezepts erhalten, wenn die Datei sie nicht enthält.
 
 ## Entscheidungen
 
@@ -39,9 +45,10 @@
 - **Umzug von Version 1:** Beim ersten Start liest die App `rezepte-v1`, ergänzt Standardwerte (4 Personen, keine Notizen/Fotos) und schreibt nach `rezepte-v2`. `rezepte-v1` bleibt unangetastet als Sicherheitskopie liegen.
 - Bei alten Rezepten ist «4 Personen» nur eine Annahme. Wer es genauer will, stellt es im Bearbeiten-Formular richtig.
 - **Einkauf:** Mengen mit Bereich (2-3 Eier) zählen mit dem oberen Wert. Zutaten mit Stück-Angabe und solche mit Gramm bleiben getrennte Zeilen (z. B. «2 Tomaten» und «200 g Tomaten»). «Salz nach Belieben» entfällt, wenn «1 Prise Salz» schon in der Liste steht.
-- Keine Frameworks, kein Build-Schritt, keine externen Quellen, keine laufenden Kosten.
+- **Rezept einfügen ohne Hilfsserver:** Der Text wird nur im Browser aufgeteilt, es wird keine Webseite im Hintergrund geladen. Ein späteres automatisches Übernehmen über einen Hilfsserver bleibt möglich, ist aber nicht gebaut.
+- Keine Frameworks, kein Build-Schritt, keine externen Schrift- oder Code-Quellen, keine laufenden Kosten.
 - Dateien: `index.html`, `styles.css`, `lib.js` (Rechenlogik, Abteilungen), `app.js` (Oberfläche und Speicher), `sw.js` (Offline), `manifest.json`.
-- Tests liegen ausserhalb der App in `/workspace/rezepte-tests` (`unit.mjs` für die Rechenlogik, `e2e.mjs` für den Browser-Test). Screenshots in `/workspace/rezepte-app-screens`.
+- Tests liegen ausserhalb der App in `/workspace/rezepte-tests` (`unit.mjs`, `parser.mjs`, Browser-Tests). Screenshots in `/workspace/rezepte-app-screens`.
 - **Hosting:** Die App ist kostenlos online über GitHub Pages, öffentliches Repository (nur der Programm-Code, keine Rezepte).
   - Adresse: https://ximsut.github.io/rezepte-app/
   - Repository: https://github.com/XimSut/rezepte-app
@@ -53,5 +60,6 @@
 
 - Möchtest du die Seite auf dem Handy-Startbildschirm ablegen? (Im Browser-Menü «Zum Startbildschirm» bzw. «Add to Home Screen». Dann öffnet sie sich wie eine App.)
 - Soll als Nächstes die Anbindung an Grok Bot / ChatGPT kommen, damit du Rezepte aus einem Chat übernehmen kannst?
+- Möchtest du später ein automatisches Einlesen über einen Hilfsserver (die Webseite selbst holen lassen), oder reicht das Einfügen per Text?
 - Sind die Abteilungen im Einkauf so richtig, oder fehlt dir eine Zutat in der Stichwortliste?
 - Soll die Einkaufsliste später auch teilbar oder druckbar sein?

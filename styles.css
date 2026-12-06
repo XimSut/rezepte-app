@@ -1191,3 +1191,44 @@ a:hover {
     flex: 0 1 auto;
   }
 }
+
+/* Rezept einfügen und Quellen-Link */
+
+.head-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.empty .btn-ghost {
+  margin-top: 10px;
+}
+
+.source-line {
+  margin: 0 0 16px;
+}
+
+.parse-hint {
+  background: var(--accent-soft);
+  color: var(--ink);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 18px;
+}
+
+#paste-text {
+  min-height: 240px;
+}
+
+@media (min-width: 720px) {
+  .head-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .page-head .head-actions .btn {
+    width: auto;
+    min-width: 0;
+    flex: 0 0 auto;
+  }
+}
