@@ -334,7 +334,7 @@
     return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M8 4v16m0 0-3-3m3 3 3-3M16 20V4m0 0-3 3m3-3 3 3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   }
   function brandMark() {
-    return '<img class="brand-mark" src="icons/icon-192.png" width="32" height="32" alt="">';
+    return '<img class="brand-mark" src="./icons/icon-192.png" width="32" height="32" alt="">';
   }
 
   function activeTab() {
@@ -1440,7 +1440,7 @@
 
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("./sw.js").catch((err) => {
+      navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch((err) => {
         console.warn("Service Worker nicht registriert:", err);
       });
     });
