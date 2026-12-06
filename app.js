@@ -2,6 +2,7 @@
   "use strict";
 
   const Lib = window.RezepteLib;
+  const SyncCore = window.RezepteSync;
 
   const STORAGE_KEY = "rezepte-v2";
   const LEGACY_KEY = "rezepte-v1";
@@ -9,6 +10,9 @@
   const DEFAULT_SERVINGS = 4;
   const PHOTO_MAX_SIDE = 1280;
   const PHOTO_QUALITY = 0.8;
+  const SYNC_KEY = "rezepte-sync-v1";
+  const SYNC_DEBOUNCE_MS = 1500;
+  const SYNC_TIMEOUT_MS = 20000;
 
   const appEl = document.getElementById("app");
   const dialogRoot = document.getElementById("dialog-root");
@@ -175,10 +179,12 @@
 
   function saveStore(store) {
     try {
+      const before = localStorage.getItem(STORAGE_KEY);
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({ version: STORAGE_VERSION, recipes: store.recipes, einkauf: store.einkauf })
       );
+      onRecipesSaved(before, store.recipes);
       return true;
     } catch (err) {
       console.warn("Speichern fehlgeschlagen:", err);
@@ -217,6 +223,327 @@
     mutate(store.einkauf, store);
     saveStore(store);
     return store;
+  }
+
+
+  /* ---------- Online-Sync (optional, eigener Server auf Cloudflare) ---------- */
+  // Ohne Einstellungen passiert hier nichts: die App arbeitet wie bisher nur im Browser.
+  // Synchronisiert werden nur Rezeptdaten (inkl. Notizen), keine Fotos und keine Einkaufsliste.
+
+  let syncState = { running: false, again: false, timer: 0, status: "", lastAttempt: 0 };
+  let applyingSync = false;
+
+  function loadSyncCfg() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(SYNC_KEY) || "null");
+      if (!raw || typeof raw.url !== "string" || typeof raw.secret !== "string" || !raw.url || !raw.secret) return null;
+      return {
+        url: raw.url,
+        secret: raw.secret,
+        lastSync: typeof raw.lastSync === "string" ? raw.lastSync : "",
+        lastError: typeof raw.lastError === "string" ? raw.lastError : "",
+        deleted: SyncCore.cleanDeleted(raw.deleted)
+      };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function saveSyncCfg(cfg) {
+    try {
+      localStorage.setItem(SYNC_KEY, JSON.stringify(cfg));
+    } catch (err) {
+      console.warn("Sync-Einstellungen nicht gespeichert:", err);
+    }
+  }
+
+  function cleanServerUrl(value) {
+    let s = String(value || "").trim().replace(/\/+$/, "");
+    if (!s) return "";
+    if (!/^[a-z]+:\/\//i.test(s)) s = "https://" + s;
+    try {
+      const u = new URL(s);
+      const local = u.hostname === "localhost" || u.hostname === "127.0.0.1";
+      if (u.protocol !== "https:" && !(local && u.protocol === "http:")) return "";
+      return u.origin + u.pathname.replace(/\/+$/, "");
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function recipesFingerprint(raw) {
+    try {
+      const data = JSON.parse(raw || "null");
+      return data && Array.isArray(data.recipes) ? JSON.stringify(data.recipes) : "";
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function onRecipesSaved(beforeRaw, recipes) {
+    if (applyingSync || !loadSyncCfg()) return;
+    if (recipesFingerprint(beforeRaw) === JSON.stringify(recipes)) return; // z. B. nur Einkauf geändert
+    scheduleSync();
+  }
+
+  function markDeleted(id) {
+    const cfg = loadSyncCfg();
+    if (!cfg) return;
+    cfg.deleted[id] = nowIso();
+    saveSyncCfg(cfg);
+  }
+
+  function scheduleSync(delay) {
+    if (!loadSyncCfg()) return;
+    clearTimeout(syncState.timer);
+    syncState.timer = setTimeout(() => syncNow({ silent: true }), delay == null ? SYNC_DEBOUNCE_MS : delay);
+  }
+
+  async function syncFetch(cfg, path, options) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), SYNC_TIMEOUT_MS) : 0;
+    let res;
+    try {
+      res = await fetch(cfg.url + path, Object.assign({}, options, {
+        headers: Object.assign({ Authorization: "Bearer " + cfg.secret }, (options && options.headers) || {}),
+        signal: ctrl ? ctrl.signal : undefined,
+        cache: "no-store"
+      }));
+    } catch (err) {
+      throw new Error(navigator.onLine === false ? "Du bist offline. Ich versuche es später nochmals." : "Server nicht erreichbar. Stimmt die Adresse? Bist du online?");
+    } finally {
+      clearTimeout(timer);
+    }
+    if (res.status === 401) throw new Error("Der geheime Schlüssel stimmt nicht.");
+    if (res.status === 403) throw new Error("Der Server erlaubt diese Webseite nicht.");
+    if (res.status === 503) throw new Error("Der Server ist gerade beschäftigt. Bitte gleich nochmals versuchen.");
+    if (!res.ok) throw new Error("Der Server hat einen Fehler gemeldet (" + res.status + ").");
+    try {
+      return await res.json();
+    } catch (err) {
+      throw new Error("Unerwartete Antwort vom Server. Stimmt die Adresse?");
+    }
+  }
+
+  function toSyncRecipe(r) {
+    return SyncCore.normalizeSyncRecipe(r);
+  }
+
+  async function syncNow(options) {
+    const opts = options || {};
+    const cfg = loadSyncCfg();
+    if (!cfg) return { ok: false, error: "Online-Sync ist nicht eingerichtet." };
+    if (syncState.running) {
+      syncState.again = true;
+      return { ok: true, queued: true };
+    }
+    syncState.running = true;
+    syncState.lastAttempt = Date.now();
+    syncState.status = "running";
+    updateSyncStatusEl();
+    let result;
+    try {
+      const sentStore = loadStore();
+      const sentJson = JSON.stringify(sentStore.recipes);
+      const payload = { recipes: sentStore.recipes.map(toSyncRecipe).filter(Boolean), deleted: cfg.deleted };
+      const server = await syncFetch(cfg, "/api/rezepte", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      if (!server || !Array.isArray(server.recipes)) throw new Error("Unerwartete Antwort vom Server.");
+
+      // Mit dem aktuellen Stand zusammenführen (falls sie während des Abgleichs etwas geändert hat)
+      const fresh = loadStore();
+      const editedMeanwhile = JSON.stringify(fresh.recipes) !== sentJson;
+      const freshCfg = loadSyncCfg() || cfg;
+      const localById = new Map(fresh.recipes.map((r) => [r.id, r]));
+      const localSync = { recipes: fresh.recipes.map(toSyncRecipe).filter(Boolean), deleted: freshCfg.deleted };
+      const remote = {
+        recipes: server.recipes.map((r) => SyncCore.normalizeSyncRecipe(r)).filter(Boolean),
+        deleted: SyncCore.cleanDeleted(server.deleted)
+      };
+      const merged = SyncCore.mergeDocs(localSync, remote);
+
+      const keepIds = new Set(merged.recipes.map((r) => r.id));
+      const removed = fresh.recipes.filter((r) => !keepIds.has(r.id));
+      if (merged.changedA) {
+        fresh.recipes = merged.recipes.map((r) => {
+          const local = localById.get(r.id);
+          // Fotos bleiben lokal und hängen an der Rezept-id
+          return normalizeRecipe(Object.assign({}, r, { photos: local ? local.photos : [] }));
+        });
+        for (const r of removed) delete fresh.einkauf.selection[r.id];
+        applyingSync = true;
+        try {
+          saveStore(fresh);
+        } finally {
+          applyingSync = false;
+        }
+        for (const r of removed) {
+          for (const pid of r.photos) await photoDelete(pid).catch(() => {});
+        }
+      }
+      freshCfg.deleted = merged.deleted;
+      freshCfg.lastSync = nowIso();
+      freshCfg.lastError = "";
+      saveSyncCfg(freshCfg);
+      syncState.status = "ok";
+      if (editedMeanwhile) syncState.again = true; // Änderungen während des Abgleichs auch noch hochladen
+      result = { ok: true, stats: merged.stats, changed: merged.changedA, total: merged.recipes.length };
+
+      const s = merged.stats;
+      const parts = [];
+      if (s.added) parts.push(s.added === 1 ? "1 neues Rezept" : s.added + " neue Rezepte");
+      if (s.updated) parts.push(s.updated === 1 ? "1 Rezept aktualisiert" : s.updated + " Rezepte aktualisiert");
+      if (s.removed) parts.push(s.removed === 1 ? "1 Rezept entfernt" : s.removed + " Rezepte entfernt");
+      if (parts.length) showToast("Online-Sync: " + parts.join(", ") + ".");
+      else if (!opts.silent) showToast("Alles synchronisiert.");
+      if (merged.changedA) rerenderAfterSync();
+    } catch (err) {
+      const message = err && err.message ? err.message : "Synchronisieren hat nicht geklappt.";
+      const c = loadSyncCfg();
+      if (c) {
+        c.lastError = message;
+        saveSyncCfg(c);
+      }
+      syncState.status = "error";
+      if (!opts.silent) showToast(message);
+      result = { ok: false, error: message };
+    } finally {
+      syncState.running = false;
+      updateSyncStatusEl();
+    }
+    if (syncState.again) {
+      syncState.again = false;
+      scheduleSync(300);
+    }
+    return result;
+  }
+
+  function rerenderAfterSync() {
+    const route = parseRoute();
+    if (dialogRoot.innerHTML) return;
+    if (route.name === "list" || route.name === "detail" || route.name === "einkauf" || route.name === "backup") render();
+  }
+
+  function formatSyncTime(iso) {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    const today = new Date();
+    const time = d.toLocaleTimeString("de-CH", { hour: "2-digit", minute: "2-digit" });
+    if (d.toDateString() === today.toDateString()) return "heute, " + time;
+    return d.toLocaleDateString("de-CH", { day: "numeric", month: "long", year: "numeric" }) + ", " + time;
+  }
+
+  function syncStatusText() {
+    const cfg = loadSyncCfg();
+    if (!cfg) return { cls: "", text: "Noch nicht eingerichtet. Deine Rezepte sind nur in diesem Browser gespeichert." };
+    if (syncState.running) return { cls: "is-busy", text: "Synchronisiere …" };
+    if (cfg.lastError) return { cls: "is-error", text: "Letzter Versuch hat nicht geklappt: " + cfg.lastError };
+    if (cfg.lastSync) return { cls: "is-ok", text: "Synchronisiert: " + formatSyncTime(cfg.lastSync) + "." };
+    return { cls: "", text: "Eingerichtet, noch nicht synchronisiert." };
+  }
+
+  function updateSyncStatusEl() {
+    const el = document.getElementById("sync-status");
+    if (!el) return;
+    const st = syncStatusText();
+    el.className = "sync-status " + st.cls;
+    el.textContent = st.text;
+    const btn = document.getElementById("btn-sync-now");
+    if (btn) btn.disabled = syncState.running;
+  }
+
+  function renderSyncCard() {
+    const cfg = loadSyncCfg();
+    const st = syncStatusText();
+    let host = "";
+    if (cfg) {
+      try { host = new URL(cfg.url).host; } catch (err) { host = cfg.url; }
+    }
+    const form =
+      '<form class="form sync-form" id="sync-form" novalidate' + (cfg ? " hidden" : "") + ">" +
+        '<div class="field">' +
+          '<label for="sync-url">Server-Adresse</label>' +
+          '<input id="sync-url" name="syncUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://rezepte-cloud.dein-name.workers.dev" maxlength="300">' +
+        "</div>" +
+        '<div class="field">' +
+          '<label for="sync-secret">Geheimer Schlüssel</label>' +
+          '<input id="sync-secret" name="syncSecret" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="langer Schlüssel" maxlength="300">' +
+          '<p class="hint">Den Schlüssel bekommst du einmal bei der Einrichtung. Er bleibt nur auf diesem Gerät gespeichert.</p>' +
+          '<div class="field-error" id="sync-error"></div>' +
+        "</div>" +
+        '<button type="submit" class="btn btn-primary" id="btn-sync-connect">Speichern und verbinden</button>' +
+        (cfg ? '<button type="button" class="btn btn-ghost" id="btn-sync-cancel">Abbrechen</button>' : "") +
+      "</form>";
+    return (
+      '<section class="backup-card" id="sync-card">' +
+        "<h2>Online-Sync</h2>" +
+        "<p>Gleicht deine Rezepte (mit Notizen, ohne Fotos) mit deinem eigenen Online-Speicher ab. So siehst du sie auf allen Geräten, und Grok Bot oder ChatGPT können Rezepte lesen, hinzufügen und ändern. Löschen kann die KI nicht, das geht nur hier in der App.</p>" +
+        (cfg ? '<p class="sync-server">Verbunden mit <strong>' + escapeHtml(host) + "</strong></p>" : "") +
+        '<p class="sync-status ' + st.cls + '" id="sync-status" role="status" aria-live="polite">' + escapeHtml(st.text) + "</p>" +
+        (cfg
+          ? '<div class="sync-actions" id="sync-actions">' +
+              '<button type="button" class="btn btn-primary" id="btn-sync-now"' + (syncState.running ? " disabled" : "") + ">Jetzt synchronisieren</button>" +
+              '<button type="button" class="btn btn-ghost" id="btn-sync-edit">Einstellungen ändern</button>' +
+              '<button type="button" class="btn btn-ghost" id="btn-sync-off">Online-Sync ausschalten</button>' +
+            "</div>"
+          : "") +
+        form +
+      "</section>"
+    );
+  }
+
+  async function onSubmitSync() {
+    const urlInput = document.getElementById("sync-url");
+    const secretInput = document.getElementById("sync-secret");
+    const errorEl = document.getElementById("sync-error");
+    const btn = document.getElementById("btn-sync-connect");
+    const url = cleanServerUrl(urlInput.value);
+    const secret = String(secretInput.value || "").trim();
+    const old = loadSyncCfg();
+    const showError = (msg, input) => {
+      errorEl.textContent = msg;
+      if (input) input.focus();
+    };
+    if (!url) return showError("Bitte gib die Server-Adresse ein, zum Beispiel https://rezepte-cloud.dein-name.workers.dev", urlInput);
+    if (secret.length < 20 && !(old && !secret)) return showError("Der Schlüssel ist zu kurz. Bitte kopiere ihn vollständig.", secretInput);
+    errorEl.textContent = "";
+    const cfg = { url, secret: secret || old.secret, lastSync: "", lastError: "", deleted: old ? old.deleted : {} };
+    btn.disabled = true;
+    btn.textContent = "Verbinde …";
+    try {
+      await syncFetch(cfg, "/api/status", { method: "GET" });
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "Speichern und verbinden";
+      return showError(err.message);
+    }
+    saveSyncCfg(cfg);
+    render();
+    const res = await syncNow({ silent: true });
+    if (res && res.ok && !res.changed) showToast("Verbunden. Alles synchronisiert.");
+  }
+
+  function confirmSyncOff() {
+    openDialog({
+      title: "Online-Sync ausschalten?",
+      text: "Deine Rezepte bleiben in diesem Browser und auf dem Server gespeichert. Es wird nur nicht mehr abgeglichen. Du kannst den Sync jederzeit wieder einschalten.",
+      actions: [
+        { label: "Abbrechen", className: "btn-ghost" },
+        {
+          label: "Ausschalten",
+          className: "btn-primary",
+          onClick: () => {
+            clearTimeout(syncState.timer);
+            localStorage.removeItem(SYNC_KEY);
+            showToast("Online-Sync ist ausgeschaltet.");
+            render();
+          }
+        }
+      ]
+    });
   }
 
   /* ---------- Fotos (IndexedDB) ---------- */
@@ -923,6 +1250,7 @@
             const store = loadStore();
             store.recipes = store.recipes.filter((r) => r.id !== id);
             delete store.einkauf.selection[id];
+            markDeleted(id);
             saveStore(store);
             showToast("Rezept gelöscht.");
             go("#/");
@@ -1188,10 +1516,11 @@
   }
 
   function renderBackup() {
+    const cfgBefore = loadSyncCfg();
     appEl.innerHTML =
       renderTopbar({ back: "#/", nav: true }) +
       '<main class="main has-tabbar"><div class="wrap">' +
-        '<div class="page-head"><h1>Backup</h1></div>' +
+        '<div class="page-head"><h1>Backup &amp; Sync</h1></div>' +
         '<p class="lede" style="margin-bottom:20px">Deine Rezepte, Notizen und Fotos bleiben in diesem Browser gespeichert. Damit nichts verloren geht, sichere sie ab und zu als Datei.</p>' +
         '<section class="backup-card">' +
           "<h2>Exportieren</h2>" +
@@ -1204,8 +1533,13 @@
           '<button type="button" class="btn btn-ghost" id="btn-import">Rezepte importieren</button>' +
           '<input class="file-input" id="import-file" type="file" accept="application/json,.json">' +
         "</section>" +
+        renderSyncCard() +
       "</div></main>" +
       renderTabbar();
+    if (cfgBefore) {
+      const u = document.getElementById("sync-url");
+      if (u) u.value = cfgBefore.url;
+    }
   }
 
   async function exportRecipes() {
@@ -1522,6 +1856,30 @@
       }
     }
 
+    if (event.target.id === "btn-sync-now") {
+      syncNow({ silent: false });
+      return;
+    }
+    if (event.target.id === "btn-sync-edit") {
+      const f = document.getElementById("sync-form");
+      const a = document.getElementById("sync-actions");
+      if (f) f.hidden = false;
+      if (a) a.hidden = true;
+      const sec = document.getElementById("sync-secret");
+      if (sec) sec.placeholder = "leer lassen = bisheriger Schlüssel";
+      const u = document.getElementById("sync-url");
+      if (u) u.focus();
+      return;
+    }
+    if (event.target.id === "btn-sync-cancel") {
+      render();
+      return;
+    }
+    if (event.target.id === "btn-sync-off") {
+      confirmSyncOff();
+      return;
+    }
+
     if (event.target.id === "btn-export") {
       exportRecipes();
       return;
@@ -1554,6 +1912,9 @@
     } else if (event.target.id === "note-form") {
       event.preventDefault();
       addNote(event.target);
+    } else if (event.target.id === "sync-form") {
+      event.preventDefault();
+      onSubmitSync();
     }
   });
 
@@ -1574,4 +1935,11 @@
   }
 
   render();
+
+  // Online-Sync: beim Start, wenn das Gerät wieder online ist und wenn die App wieder sichtbar wird
+  if (loadSyncCfg()) syncNow({ silent: true });
+  window.addEventListener("online", () => scheduleSync(500));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && Date.now() - syncState.lastAttempt > 20000) scheduleSync(300);
+  });
 })();

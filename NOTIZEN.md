@@ -38,6 +38,31 @@
 - Import: «zu den bisherigen hinzufügen» oder «alle ersetzen». Ungültige Dateien werden mit klarer Meldung abgelehnt.
 - Alte Backups laufen weiter (fehlende Felder bekommen Standardwerte). Beim Hinzufügen bleiben vorhandene Notizen, Fotos und der Quellen-Link eines Rezepts erhalten, wenn die Datei sie nicht enthält.
 
+**Online-Sync und KI-Anbindung (neu, lokal gebaut und getestet, noch nicht online)**
+- Auf der Seite «Backup & Sync» gibt es den Bereich «Online-Sync»: Server-Adresse und geheimen Schlüssel einmal eintragen, «Speichern und verbinden». Die App prüft die Verbindung zuerst; ein falscher Schlüssel wird nicht gespeichert.
+- Danach gleicht die App automatisch ab: beim Öffnen, kurz nach jedem Speichern/Löschen, wenn das Handy wieder online ist und wenn man zur App zurückwechselt. Dazu der Knopf «Jetzt synchronisieren» und eine Statuszeile (grün = synchronisiert mit Uhrzeit, rot = was nicht geklappt hat).
+- Rezepte, die Grok Bot oder ChatGPT hinzufügen oder ändern, erscheinen nach dem Abgleich in der App (kurze Meldung, z. B. «Online-Sync: 1 neues Rezept»).
+- «Online-Sync ausschalten» hört nur auf abzugleichen; alle Rezepte bleiben im Browser und auf dem Server.
+- Ohne Einrichtung macht die App keine einzige Anfrage ins Internet und funktioniert genau wie vorher.
+
+## Online-Sync: Aufbau
+
+- **Server:** ein eigener kleiner Cloudflare Worker (Gratis-Plan) mit Workers KV als Speicher. Code im privaten Ordner `/workspace/rezepte-cloud` (eigenes Git, nicht auf GitHub).
+  - `/api/rezepte` (GET/PUT): Abgleich mit der App. Schlüssel im Header (`Authorization: Bearer …`). Aus dem Browser nur von `https://ximsut.github.io` erlaubt (CORS).
+  - `/mcp/<schlüssel>` und `/mcp` (mit Bearer-Header): MCP-Schnittstelle für Grok Bot und ChatGPT. Werkzeuge: `alle_rezepte_auflisten`, `rezepte_suchen`, `rezept_lesen`, `rezept_hinzufuegen`, `rezept_aendern` (auch Notiz anhängen), `einkaufsliste_erstellen`. **Kein Lösch-Werkzeug:** die KI kann nichts löschen.
+- **Was wo liegt:**
+  - Im Browser (wie bisher): alles, inkl. **Fotos** (IndexedDB) und **Einkaufsliste** (Auswahl, Haken, Abteilungen). Fotos und Einkaufsliste werden **nicht** synchronisiert.
+  - Auf dem Server (KV): nur Rezeptdaten — Titel, Personen, Zutaten, Zubereitung, Notizen, Quellen-Link, Zeitstempel — plus eine Liste gelöschter Rezept-Nummern (Löschmarker).
+  - Sync-Einstellungen im Browser unter `rezepte-sync-v1` (Adresse, Schlüssel, letzte Synchronisierung, Löschmarker).
+- **Regeln beim Abgleich** (`sync-core.js`, von App und Server gemeinsam benutzt):
+  - Pro Rezept gewinnt die zuletzt geänderte Fassung (`updatedAt`).
+  - Löschen in der App setzt einen Löschmarker. Ein Rezept verschwindet überall nur, wenn der Löschmarker neuer ist als die letzte Änderung. Wird es nach dem Löschen woanders nochmals geändert, bleibt es erhalten (lieber einmal zu viel als verloren).
+  - Erstes Verbinden mit schon vorhandenen Rezepten (auch aus Version 1) oder von einem zweiten Gerät: beide Seiten werden vereint, nichts wird überschrieben.
+  - Vor jeder Änderung auf dem Server wird der bisherige Stand als Sicherungskopie in KV abgelegt; die letzten 10 bleiben (abrufbar unter `/api/backups`).
+  - «Alle ersetzen» beim Datei-Import löscht nichts auf dem Server; Rezepte, die nur noch dort sind, kommen beim nächsten Abgleich zurück. Löschen geht bewusst nur einzeln über «Löschen».
+- **Datenschutz:** Die Rezepte liegen dann zusätzlich bei Cloudflare (USA-Firma, Rechenzentren weltweit), geschützt durch den langen geheimen Schlüssel. Wer den Schlüssel bzw. die MCP-Adresse kennt, kann Rezepte lesen und ändern (nicht löschen) — also wie ein Passwort behandeln. Wenn Grok Bot oder ChatGPT ein Rezept benutzen, geht dessen Inhalt an den jeweiligen Anbieter. Fotos verlassen das Gerät nie. Der Schlüssel kann jederzeit gewechselt werden (neuer Schlüssel im Worker setzen, in der App und bei den KIs neu eintragen).
+- **Gratis-Grenzen** (Cloudflare Free): KV erlaubt 1000 Schreibvorgänge pro Tag; ein Abgleich ohne Änderung schreibt nichts, eine Änderung braucht etwa 3–4 Schreibvorgänge (inkl. Sicherungskopie). Reicht für den privaten Gebrauch gut.
+
 ## Entscheidungen
 
 - **Speicherort:** Rezepte, Notizen und Einkaufs-Einstellungen im Browser (localStorage, Schlüssel `rezepte-v2`). Bei einem Wechsel von Gerät oder Browser sind sie weg, deshalb das Backup. Daran erinnern, wenn ein Umbau die Daten betrifft.
@@ -47,8 +72,9 @@
 - **Einkauf:** Mengen mit Bereich (2-3 Eier) zählen mit dem oberen Wert. Zutaten mit Stück-Angabe und solche mit Gramm bleiben getrennte Zeilen (z. B. «2 Tomaten» und «200 g Tomaten»). «Salz nach Belieben» entfällt, wenn «1 Prise Salz» schon in der Liste steht.
 - **Rezept einfügen ohne Hilfsserver:** Der Text wird nur im Browser aufgeteilt, es wird keine Webseite im Hintergrund geladen. Ein späteres automatisches Übernehmen über einen Hilfsserver bleibt möglich, ist aber nicht gebaut.
 - Keine Frameworks, kein Build-Schritt, keine externen Schrift- oder Code-Quellen, keine laufenden Kosten.
-- Dateien: `index.html`, `styles.css`, `lib.js` (Rechenlogik, Abteilungen), `app.js` (Oberfläche und Speicher), `sw.js` (Offline), `manifest.json`.
-- Tests liegen ausserhalb der App in `/workspace/rezepte-tests` (`unit.mjs`, `parser.mjs`, Browser-Tests). Screenshots in `/workspace/rezepte-app-screens`.
+- Dateien: `index.html`, `styles.css`, `lib.js` (Rechenlogik, Abteilungen), `sync-core.js` (Abgleich-Regeln, auch im Server benutzt), `app.js` (Oberfläche und Speicher), `sw.js` (Offline), `manifest.json`.
+- Ändert sich `lib.js` oder `sync-core.js`, im Server-Ordner `npm run sync-shared` ausführen und den Server neu veröffentlichen.
+- Tests liegen ausserhalb der App in `/workspace/rezepte-tests` (`unit.mjs`, `parser.mjs`, Browser-Tests, `sync-e2e.mjs` für App + Server + MCP). Screenshots in `/workspace/rezepte-app-screens`.
 - **Hosting:** Die App ist kostenlos online über GitHub Pages, öffentliches Repository (nur der Programm-Code, keine Rezepte).
   - Adresse: https://ximsut.github.io/rezepte-app/
   - Repository: https://github.com/XimSut/rezepte-app
@@ -59,7 +85,8 @@
 ## Offene Fragen
 
 - Möchtest du die Seite auf dem Handy-Startbildschirm ablegen? (Im Browser-Menü «Zum Startbildschirm» bzw. «Add to Home Screen». Dann öffnet sie sich wie eine App.)
-- Soll als Nächstes die Anbindung an Grok Bot / ChatGPT kommen, damit du Rezepte aus einem Chat übernehmen kannst?
+- Online-Sync: Cloudflare-Konto fertig? Dann den Server veröffentlichen und die App-Änderung hochladen (siehe `/workspace/rezepte-cloud/README.md`).
+- ChatGPT: Eigene MCP-Server mit Schreibrechten gibt es laut OpenAI nur in Business/Enterprise/Edu; Pro nur Lesen, Plus unklar. Welches ChatGPT-Abo hast du?
 - Möchtest du später ein automatisches Einlesen über einen Hilfsserver (die Webseite selbst holen lassen), oder reicht das Einfügen per Text?
 - Sind die Abteilungen im Einkauf so richtig, oder fehlt dir eine Zutat in der Stichwortliste?
 - Soll die Einkaufsliste später auch teilbar oder druckbar sein?

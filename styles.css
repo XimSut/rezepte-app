@@ -520,6 +520,51 @@ a:hover {
   color: var(--ink-soft);
 }
 
+/* Online-Sync */
+
+.sync-form {
+  gap: 12px;
+}
+
+.sync-form[hidden],
+.sync-actions[hidden] {
+  display: none;
+}
+
+.sync-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.backup-card .sync-server {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.backup-card .sync-status {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--line);
+  color: var(--ink);
+  font-size: 0.95rem;
+}
+
+.backup-card .sync-status.is-ok {
+  background: #e3efdf;
+  color: #2f5a27;
+}
+
+.backup-card .sync-status.is-error {
+  background: #f8e1da;
+  color: #8a2c17;
+}
+
+.backup-card .sync-status.is-busy {
+  background: #f3ead8;
+  color: #6b4f1d;
+}
+
 .file-input {
   position: absolute;
   width: 1px;
@@ -630,6 +675,7 @@ a:hover {
   .form-actions,
   .dialog-actions,
   .detail-actions,
+  .sync-actions,
   .backup-card .btn {
     flex-direction: row;
     flex-wrap: wrap;
