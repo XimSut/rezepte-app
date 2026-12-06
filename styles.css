@@ -565,6 +565,12 @@ a:hover {
   color: #6b4f1d;
 }
 
+.field textarea.sync-setup-input {
+  min-height: 88px;
+  line-height: 1.4;
+  resize: vertical;
+}
+
 .file-input {
   position: absolute;
   width: 1px;

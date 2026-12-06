@@ -462,6 +462,16 @@
     if (cfg) {
       try { host = new URL(cfg.url).host; } catch (err) { host = cfg.url; }
     }
+    const setupForm =
+      '<form class="form sync-form" id="sync-setup-form" novalidate>' +
+        '<div class="field">' +
+          '<label for="sync-setup-link">Einrichtungs-Link einfügen</label>' +
+          '<textarea id="sync-setup-link" name="syncSetupLink" class="sync-setup-input" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#sync-setup=…"></textarea>' +
+          '<p class="hint">Den ganzen Link einfügen, oder nur den Teil nach #sync-setup=. Das Feld wird danach geleert, der Schlüssel bleibt nicht sichtbar.</p>' +
+          '<div class="field-error" id="sync-setup-error"></div>' +
+        "</div>" +
+        '<button type="submit" class="btn btn-primary" id="btn-sync-setup">Verbinden</button>' +
+      "</form>";
     const form =
       '<form class="form sync-form" id="sync-form" novalidate' + (cfg ? " hidden" : "") + ">" +
         '<div class="field">' +
@@ -490,6 +500,7 @@
               '<button type="button" class="btn btn-ghost" id="btn-sync-off">Online-Sync ausschalten</button>' +
             "</div>"
           : "") +
+        setupForm +
         form +
       "</section>"
     );
@@ -1915,6 +1926,9 @@
     } else if (event.target.id === "sync-form") {
       event.preventDefault();
       onSubmitSync();
+    } else if (event.target.id === "sync-setup-form") {
+      event.preventDefault();
+      onSubmitSetupLink();
     }
   });
 
@@ -1922,15 +1936,21 @@
     if (event.key === "Escape" && dialogRoot.innerHTML) closeDialog();
   });
 
-  // Einmal-Link #sync-setup=<base64 von {url,key}>: Einstellungen ausfüllen, verbinden, Schlüssel aus der Adresse entfernen.
-  function consumeSyncSetupHash() {
-    const raw = location.hash || "";
-    const m = /^#\/?sync-setup=(.+)$/.exec(raw);
-    if (!m) return null;
-    // Zuerst die Adresse bereinigen, damit der Schlüssel nicht in der Verlaufsliste bleibt.
-    history.replaceState(null, "", location.pathname + location.search + "#/backup");
+  // Einmal-Link #sync-setup=<base64 von {url,key}>: ganzer Link, nur der Hash oder nur der Teil danach.
+  function parseSyncSetupValue(value) {
+    const raw = String(value || "").trim();
+    if (!raw) return { error: "Bitte füge den Einrichtungs-Link ein." };
+    let text = raw.replace(/\s+/g, "");
+    try { text = decodeURIComponent(text); } catch (err) {}
+    let payload = text;
+    const marked = /#\/?sync-setup=(.*)$/i.exec(text);
+    if (marked) payload = marked[1];
+    else if (/^sync-setup=/i.test(text)) payload = text.replace(/^sync-setup=/i, "");
+    if (!payload) return { error: "Der Einrichtungs-Link ist ungültig oder unvollständig." };
     try {
-      let b64 = decodeURIComponent(m[1]).replace(/-/g, "+").replace(/_/g, "/");
+      let b64 = payload;
+      try { b64 = decodeURIComponent(payload); } catch (err) {}
+      b64 = b64.replace(/-/g, "+").replace(/_/g, "/");
       while (b64.length % 4) b64 += "=";
       const data = JSON.parse(atob(b64));
       if (!data || typeof data !== "object") throw new Error("shape");
@@ -1941,6 +1961,42 @@
       return { url, secret };
     } catch (err) {
       return { error: "Der Einrichtungs-Link ist ungültig oder unvollständig." };
+    }
+  }
+
+  function consumeSyncSetupHash() {
+    const raw = location.hash || "";
+    if (!/^#\/?sync-setup=/.test(raw)) return null;
+    // Zuerst die Adresse bereinigen, damit der Schlüssel nicht in der Verlaufsliste bleibt.
+    history.replaceState(null, "", location.pathname + location.search + "#/backup");
+    return parseSyncSetupValue(raw);
+  }
+
+  async function onSubmitSetupLink() {
+    const input = document.getElementById("sync-setup-link");
+    const errorEl = document.getElementById("sync-setup-error");
+    const btn = document.getElementById("btn-sync-setup");
+    const value = input ? input.value : "";
+    if (input) input.value = "";
+    const setup = parseSyncSetupValue(value);
+    const showError = (msg) => {
+      if (errorEl) errorEl.textContent = msg;
+      showToast(msg);
+      if (input) input.focus();
+    };
+    if (setup.error) return showError(setup.error);
+    if (errorEl) errorEl.textContent = "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Verbinde …";
+    }
+    try {
+      await applySyncSetup(setup);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Verbinden";
+      }
     }
   }
 

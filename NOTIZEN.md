@@ -41,6 +41,7 @@
 **Online-Sync und KI-Anbindung (neu, lokal gebaut und getestet, noch nicht online)**
 - Auf der Seite «Backup & Sync» gibt es den Bereich «Online-Sync»: Server-Adresse und geheimen Schlüssel einmal eintragen, «Speichern und verbinden». Die App prüft die Verbindung zuerst; ein falscher Schlüssel wird nicht gespeichert.
 - Noch einfacher am Handy: einen Einrichtungs-Link (oder QR-Code) öffnen. Die App trägt Adresse und Schlüssel ein, prüft die Verbindung, speichert und entfernt den Schlüssel danach wieder aus der Adresszeile.
+- Liegt die Seite als App auf dem Handy-Startbildschirm, hat sie einen eigenen Speicher (getrennt vom Safari) und der Einrichtungs-Link öffnet sich oft in Safari statt in der App. Darum gibt es unter «Online-Sync» das Feld «Einrichtungs-Link einfügen» und den Knopf «Verbinden»: den ganzen Link (oder nur den Teil nach #sync-setup=) einfügen. Die App füllt Adresse und Schlüssel aus, gleicht sofort ab und leert das Feld, damit der Schlüssel nicht sichtbar bleibt. Vorhandene Rezepte in diesem Browser werden dabei mit dem Server vereint, nichts wird überschrieben.
 - Danach gleicht die App automatisch ab: beim Öffnen, kurz nach jedem Speichern/Löschen, wenn das Handy wieder online ist und wenn man zur App zurückwechselt. Dazu der Knopf «Jetzt synchronisieren» und eine Statuszeile (grün = synchronisiert mit Uhrzeit, rot = was nicht geklappt hat).
 - Rezepte, die Grok Bot oder ChatGPT hinzufügen oder ändern, erscheinen nach dem Abgleich in der App (kurze Meldung, z. B. «Online-Sync: 1 neues Rezept»).
 - «Online-Sync ausschalten» hört nur auf abzugleichen; alle Rezepte bleiben im Browser und auf dem Server.
@@ -85,7 +86,7 @@
 
 ## Offene Fragen
 
-- Möchtest du die Seite auf dem Handy-Startbildschirm ablegen? (Im Browser-Menü «Zum Startbildschirm» bzw. «Add to Home Screen». Dann öffnet sie sich wie eine App.)
+- Die Seite kann auf dem Handy-Startbildschirm und am Mac als Lesezeichen oder Dock-Verknüpfung liegen. Die Startbildschirm-App auf dem iPhone hat einen eigenen Speicher: dort den Einrichtungs-Link unter «Backup & Sync» einfügen, nicht nur in Safari öffnen.
 - Online-Sync: Cloudflare-Konto fertig? Dann den Server veröffentlichen und die App-Änderung hochladen (siehe `/workspace/rezepte-cloud/README.md`).
 - ChatGPT: Eigene MCP-Server mit Schreibrechten gibt es laut OpenAI nur in Business/Enterprise/Edu; Pro nur Lesen, Plus unklar. Welches ChatGPT-Abo hast du?
 - Möchtest du später ein automatisches Einlesen über einen Hilfsserver (die Webseite selbst holen lassen), oder reicht das Einfügen per Text?
